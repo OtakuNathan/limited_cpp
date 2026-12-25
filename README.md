@@ -1,4 +1,4 @@
-# Limited C++ v0.2
+# Limited C++ v0.3
 
 **Less is more. 万物皆值，权限亦然。**
 
@@ -18,12 +18,28 @@ int main() {
 }
 ```
 
+## v0.3 Local reasoning
+
+Use `<limited_cpp/swap.hpp>` and `lcpp::swap(a, b)` on complete live local values. An exchange moves the values and the dependencies they carry. Borrow internal storage again after structural changes. See [checked exchange](examples/swap.cpp), [contracts](docs/contracts.md) and [diagnostic repairs](docs/diagnostics.md).
+
+For [scope cleanup](examples/defer.cpp), include `<limited_cpp/defer.hpp>`. Bind
+`auto guard = lcpp::defer([p]() noexcept { release(p); });` to allow cancellation,
+or use `LCPP_DEFER([p]() noexcept { release(p); });` for unconditional cleanup.
+
+
+[存储示例](examples/storage/lifetime.cpp) 使用 `<limited_cpp/storage.hpp>`。分配、构造、析构、归还存储分别授权。`destroy_at` 只结束对象生命周期，`deallocate` 只归还已清理的存储。手动析构和释放只允许使用 SDK 入口。保留 RAII，禁止将已知借用交给 `unique_ptr` 接管。参见[权限配置](docs/contracts.md#storage-and-object-lifetime)。
+
+[指针转换示例](examples/interop/inspect.cpp) 使用 `lcpp::unsafe_reinterpret_cast`。CMake 用 `UNSAFE_REINTERPRET` 按目录授权。Debug 记录转换位置、类型和地址，目标地址未对齐时终止。定义 `NDEBUG` 后移除运行时插桩。参见[权限与来源审计](docs/contracts.md#checked-reinterpretation)。
+
+CMake adds `-Werror=dangling-gsl`, `-Werror=conversion`, `-Werror=unsequenced` and `-Werror=return-stack-address` to checked C++ targets. Add `AUDIT_UNKNOWN` to `limited_cpp_enable` for optional external-call remarks. The [storage experiment](bench/storage/README.md) is separate from the SDK.
+
 ## 在本机运行
 
 Linux、Clang 和 LLVM 19.1.7、CMake 3.27+、Ninja、Python 3。已测试 Debian 13 的 clang-19、llvm-19-dev、libclang-cpp19 和 libclang-19-dev。完整验收需要相邻的 `../lease`、`../flux_foundry` 源码。插件和基础样例不依赖这两个仓库。
 
 ```sh
 ./verify.sh
+./tests/verify_modes.sh
 ./build/example14
 ./build/example20
 ```
@@ -53,7 +69,7 @@ limited_cpp_enable(app ROOTS app include TRUSTED app/detail/runtime)
 直接试一个失败用例，预期得到 LCPP003。
 
 ```sh
-clang++-19 -std=c++14 -fsyntax-only -fplugin="$PWD/build/lcpp.so" \
+clang++-19 -std=c++14 -Werror=conversion -Werror=dangling-gsl -Werror=unsequenced -Werror=return-stack-address -fsyntax-only -fplugin="$PWD/build/lcpp.so" \
   -Xclang -add-plugin -Xclang lcpp \
   -fplugin-arg-lcpp-sdk="$PWD/include" \
   -fplugin-arg-lcpp-roots="$PWD/limited-cpp-v0.1/tests" \

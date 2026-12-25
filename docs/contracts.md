@@ -1,33 +1,351 @@
-# v0.2 业务契约
+# Limited C++ v0.3 business contracts
 
-## 调用点决定意图
+At each call, identify the value being passed, the storage it depends on, and the operation that ends that dependency. Passing a pointer or a Lease copies or moves a handle. The owner must keep the target alive at a stable address for the entire access.
 
-对于按值接口，`f(x)` 保留 x，类型必须支持复制。`f(lcpp::move(x))` 将 x 的值交出，`f(T{})` 直接提供新值。局部变量与值参数可以自然地 `return x`。保留编译器的返回值优化机会。
+## Values and operations
 
-`lcpp::move` 是内联函数，接受可修改的完整局部值或值参数并返回 T。对指针和标量同样消费源绑定。即使返回值被丢弃，或传给库的 const 引用参数，源绑定也不能再用。只能直接调用该原语。成员、闭包字段、解引用、下标、全局量与静态量暂不支持直接消费。
-
-类类型必须能无异常移动和析构。检查器查看原语实例化后实际选中的构造函数，阻止以复制替代移动。允许自行声明 `T(const T&&) = delete`，不往类中注入声明。注入会改变特殊成员生成规则和 C++20 聚合资格。插件不改变标准重载选择。命名的右值引用表达式本身仍为左值。
-
-业务层保留初始化、内建赋值、具名状态操作。对象的 operator= 可以删除，不能自行定义或调用。编译器隐式声明未使用的赋值运算符不报错。业务类型允许复制和移动构造所需的第一个源引用参数，以及被删除的复制或移动赋值签名。指针捕获按值处理，开发者保证目标存活。
-
-## 消费与权限
-
-函数内按声明身份跟踪 Alive、Consumed、MaybeConsumed。入口参数和新声明视作存活。仅在所有可达前驱上都存活才允许访问。循环回边参与迭代，循环内的新对象重新开始生命周期，作用域遮蔽不会复活外层同名变量。分析收敛后再报错，保留一个消费位置作为证据。编译器生成的自动析构照常执行，无额外运行时状态表。
-
-| 操作 | 对直接绑定的影响 |
+| Expression | Effect on the caller |
 |---|---|
-| lcpp::move(x) | x 永久失效 |
-| rw.borrow_ro() | rw 保留，读者存活期间的写限制由 Lease 契约管理 |
-| rw.downgrade() | rw 消费，得到读权限 |
-| lease::access::enable_shared(rw) | 正常返回时消费 rw |
-| access(x)、value(cap) | 不消费调用者的绑定，按普通库调用处理 |
-| box.steal() | 取出载荷，盒子仍可用，调用者必须保证非空 |
+| `f(x)` with a value parameter | Copy a copyable value. Keep x. A copied pointer still points at the same object. |
+| `f(T{})` | Supply a fresh value. |
+| `lcpp::move(x)` | Consume x permanently, even for a scalar or pointer, an ignored result or a library call taking a const reference. |
+| `return x` | Return the local naturally and allow copy elision. |
+| `lcpp::swap(a,b)` | Exchange values and the dependencies they carry. Both bindings remain live. |
+| `la::access(x)` | Address a value, pass a pointer through unchanged, or use an existing Lease. |
+| `la::value(cap)` | Clone the payload. Independent data can outlive the original. Pointer-bearing copies can retain dependencies. |
+| `rw.borrow_ro()` | Keep the writer. Lease enforces reader and writer restrictions. |
+| `rw.downgrade()`, `la::enable_shared(rw)` | Consume the writer binding. |
+| `box.steal()` | Extract the payload of a nonempty FF slot. The slot stays reusable. |
+| `owner.get()`, `v.data()`, `v.begin()` | Borrow internal storage. Reacquire after a structural change. |
 
-Lease 识别依赖可信库的声明和类型。FF 的槽位空满、读者数、变更存储地址和跨线程生命周期不在本版证明范围内。指针本身和指向对象分别管理。提前保存的指针仍可能绕过绑定检查。所有者必须保证稳定存活。
+Use by-value business signatures, explicit value captures and named operations. Built-in assignments to live scalar and pointer bindings are legal. Class assignment, raw reference interfaces, forwarding, shared ownership and direct synchronization are restricted. Copy and move constructors may use the first source reference. Deleted assignment signatures are allowed. A cv-qualified rvalue constructor must be deleted if declared. The plugin never injects declarations or changes overload resolution.
 
-## 实现边界
+## Operators with built-in semantics
 
-- AST 按业务声明、实例化结果和调用点检查。可信实现内的转发、引用和原地构造由库维护。LCPP002 沿规范类型、指针和模板参数检查常见禁止类型，未建立全程序效果系统。
-- 移动构造要求无分配。插件拦截直接可见的分配型 new、常见分配函数和直接复制构造。标准原地 placement new 允许。间接调用、隐式生成的成员操作、库实现仍需审核。noexcept 不能保证无分配，也不会因为分配成功而报警。
-- 函数内数据流保守合并，不推导两次条件判断的逻辑相关性。消费与 try 或协程混用时拒绝。分析没有跨函数、跨翻译单元或任意别名追踪。未知库函数的副作用不会自动变成消费契约。
-- swap 的完整约束、跨 allocator 的 relocate 及其失败边、显式销毁协议、部分移动和容器载荷状态留待后续。使用本插件不等于获得完整内存安全证明。
+Business code may neither declare nor directly call overloads of comma, logical AND, logical OR or unary address-of. LCPP010 checks the selected overload even for explicit calls into trusted headers. Trusted implementations may use these overloads internally.
+
+Use separate statements for sequencing, built-in short-circuit operators with explicit contextual bool conversion for guards, and built-in address-of for object identity. Binary bitwise AND, unary negation and FF pipeline composition remain available.
+
+## Inheritance, slicing and traversal
+
+Keep complete values intact. LCPP011 rejects copying or moving a derived object into a standalone base value, including by-value arguments, returns, explicit value casts, range loops and recognized standard container insertions. A cast to the base value still loses the derived state. Use the concrete type, a generic value parameter, or a pointer or Lease for single-object access. If a projection is intentional, construct the desired data from named fields. Initializing a base subobject as part of constructing the complete derived object remains valid.
+
+LCPP012 rejects converting a known derived element range to a base pointer. A base subobject is not an element of a base array, even when both types have the same size. A pointer converted from an individual derived object supports single-object access. Do not subscript it, advance it or subtract pointers to infer a distance.
+
+```cpp
+Derived items[4]{};
+Base* bad = items;             // LCPP012
+Base* one = &items[0];         // single-object access
+++one;                         // LCPP012
+for (unsigned i = 0; i < 4; ++i) {
+    Base* current = &items[i]; // index first, then convert
+    inspect(current);          // inspect accepts a Base*
+}
+```
+
+An actual array of Base objects and an array of pointers to Base remain valid. The checker follows direct upcasts, local pointer copies, reassignments, swaps and control-flow joins. It cannot recover every dynamic type from an incoming Base pointer, erased storage, an arbitrary iterator or a foreign function. Preserve the concrete element type at range boundaries.
+
+## Explicit conversions
+
+LCPP009 requires explicit business constructors callable with one argument, including constructors with trailing default arguments. Copy, move and deleted constructors are exempt. Declare conversion operators explicit as well. An explicit bool operator still supports conditions. Conditional explicit in C++20 must resolve to true for checked specializations.
+
+```cpp
+struct UserId {
+    explicit UserId(int id);
+    explicit operator bool() const;
+};
+void query(UserId);
+void lookup(int raw) {
+    UserId id{raw};
+    if (id) query(id);
+}
+```
+
+CMake promotes Clang's `-Wconversion` group to errors. Match units, signedness and ranges before arithmetic. Check representability before a narrowing cast. Widening conversions may still be implicit. For direct Clang commands, supply `-Werror=conversion` yourself. The integration tests use `-isystem` for FF headers only. For CMake clients use `target_include_directories(app SYSTEM PRIVATE path/to/flux_foundry)` for that dependency. Keep business headers on normal include paths.
+
+## Transfer and exchange
+
+Include `<limited_cpp/move.hpp>` and `<limited_cpp/swap.hpp>`. Call these SDK primitives directly on complete mutable local variables or value parameters. Fields, array elements, dereferences, captures, static storage and globals do not qualify. Use a named extraction operation for reusable storage. A consumed binding cannot be read, captured, reassigned or refilled. Normal C++ destruction still runs.
+
+Move and destruction must be nonthrowing. Move must not allocate or fall back to copy. The checker inspects selected constructors and direct allocation and copy sites. Review indirect effects, implicit member operations and trusted implementations separately.
+
+Swap requires two values of the same supported type. Self-swap does nothing. The SDK uses move construction, destruction and global placement new. It needs no assignment operator. Types must tolerate replacement in place. Arrays and classes with direct const or reference members are excluded for portability across C++14 and C++20. Keep address-sensitive objects immobile. Use the SDK instead of standard swap calls in business code. STL internals keep their usual implementation.
+
+```cpp
+auto p = &x;
+auto q = &y;
+auto pp = &p;
+lcpp::swap(p, q);    // pp still addresses p, now pointing to y.
+lcpp::move(x);
+read(**pp);          // y is live.
+read(*q);            // LCPP101
+```
+
+Swap exchanges Lease handles without exchanging their targets. An exchange that lets a shorter-lived borrow escape is rejected. A future cross-allocator relocation operation must preserve the source on failure and consume it on success. This release provides no relocation primitive.
+
+## Evaluation order
+
+CMake enables `-Werror=unsequenced`. LCPP105 also checks conflicts between operands
+whose order the language leaves open, including function arguments in C++17 and later.
+It compares reads with assignments, increments, decrements, consumption, SDK exchanges
+and known storage changes. Two modifications of the same binding also conflict.
+
+```cpp
+auto p = &x;
+use(*p, ++x);  // LCPP105
+```
+
+Choose the intended order explicitly. To pass the old value first, write
+
+```cpp
+auto before = *p;
+++x;
+use(before, x);
+```
+
+Copying the pointer value alone does not read the pointee. The checker uses visible
+origins for aliases and distinguishes simple non-overlapping fields. Array elements,
+nested fields and possible targets at a branch join can be grouped conservatively.
+Different incoming pointers may alias at runtime. The checker does not infer arbitrary
+callee effects.
+
+Built-in short circuit, comma, conditional expressions and braced initialization
+retain their sequencing. In C++17 and later, assignment evaluates the right operand
+first, shifts and indexing evaluate the left operand first, and the called expression
+precedes its arguments. A sequenced use after consumption still violates LCPP101.
+
+## Checked reinterpretation
+
+Grant `UNSAFE_REINTERPRET` only to the source directories that implement the
+conversion. The corresponding direct Clang option is
+`-fplugin-arg-lcpp-unsafe-reinterpret=/absolute/path/to/interop`.
+
+```cmake
+limited_cpp_enable(app ROOTS src UNSAFE_REINTERPRET src/interop AUDIT_UNKNOWN)
+```
+
+```cpp
+#include <limited_cpp/unsafe.hpp>
+
+unsigned int word = 42;
+auto bytes = lcpp::unsafe_reinterpret_cast<const unsigned char *>(&word);
+```
+
+LCPP017 requires a direct call to the SDK template, even in an authorized
+directory. Raw reinterpret_cast and C-style or functional casts that Clang
+classifies as pointer bit casts or pointer/integer reinterpretations are rejected.
+The grant leaves all other checks in place. It grants no ownership, lifetime
+operations or permission to remove const. The SDK accepts pointer values and
+integer addresses. References are excluded.
+
+Without NDEBUG the SDK emits one `[LCPP-REINTERPRET]` record per evaluation to
+standard error. It includes the calling file, line and function, template types,
+address and target alignment. Keep these logs private because they expose
+addresses and source paths. A misaligned target terminates the process before
+the conversion returns. An integer destination, void or an incomplete pointee
+has no checkable alignment here and is marked `unchecked`. With NDEBUG the SDK
+emits just the conversion. Static permissions apply in both builds.
+
+With AUDIT_UNKNOWN the plugin also reports the known borrow source or allocation
+site and byte offset at compilation. Pointer copies, direct integer address
+round trips and simple offsets retain tracked origins. An opaque address or
+arbitrary integer computation can lose that information. Alignment alone gives
+no guarantee about the object's lifetime, type, extent or permitted access.
+
+## Storage and object lifetime
+
+Use `<limited_cpp/storage.hpp>` in checked storage implementations. A directory can
+receive any subset of four permissions. Each grant applies to the source of the
+operation, including macro expansion sites. All other business checks still run.
+
+```cmake
+limited_cpp_enable(app ROOTS src
+  ALLOCATE   src/storage
+  CONSTRUCT  src/storage
+  DESTROY    src/storage
+  DEALLOCATE src/storage src/reclaim)
+```
+
+```cpp
+auto base = lcpp::allocate(&pool, 1);
+auto object = lcpp::construct_at(base, 42);
+lcpp::destroy_at(object);
+lcpp::deallocate(&pool, base, 1);
+```
+
+The example assumes nonthrowing construction. When construction fails, release the
+raw block and destroy only objects whose construction succeeded. Use a scope guard
+or an owner to cover failure paths. The allocator controls alignment and allocation
+failure. Check nullable allocation results before construction.
+
+| Permission | Operation | Postcondition |
+|---|---|---|
+| ALLOCATE | `allocate(&pool, n)` | Raw space for n elements on success |
+| CONSTRUCT | `construct_at(slot, args...)` | A live object on success |
+| DESTROY | `destroy_at(object)` | The lifetime ends. Storage remains available. |
+| DEALLOCATE | `deallocate(&pool, base, n)` | Clean storage returns to the allocator. |
+
+Deallocation is one nonthrowing allocator call. It performs no destruction,
+iteration, clearing or payload inspection. The allocator must honor this contract.
+Keep the original base address and element count. A block that never held a
+live object requires no destruction. A Lease grants no lifetime rights.
+
+Before transferring release responsibility to another allocator handle, call
+`lcpp::can_deallocate_from(dst, src)`. The destination answers whether it may
+release the source's storage. A false result means keep the original allocator
+or relocate explicitly. Heterogeneous queries are directional.
+
+```cpp
+struct Source { int domain; };
+struct Destination {
+  int domain;
+  constexpr bool can_deallocate_from(Source src) const noexcept {
+    return src.domain == domain;
+  }
+};
+
+static_assert(lcpp::can_query_compatibility<Destination, Source>::value, "query supported");
+static_assert(lcpp::can_deallocate_from(Destination{1}, Source{1}), "compatible");
+static_assert(!lcpp::can_deallocate_from(Destination{1}, Source{2}), "different domains");
+```
+
+The probe checks that a const destination can query a const source, that the
+result is exactly `bool`, and that the call is nonthrowing, including any copy
+into the member's argument. LCPP018 rejects a query without that contract.
+Identical types and empty allocators receive no implicit compatibility.
+Ordinary allocate and deallocate calls do not instantiate the probe. The
+[storage example](../examples/storage/lifetime.cpp) uses two handles to one pool.
+
+LCPP014 reserves explicit destruction and deallocation in checked code for
+`lcpp::destroy_at` and `lcpp::deallocate` from the SDK. Permissions authorize these
+operations. Even fully authorized modules must avoid manual delete, operator
+delete, free, realloc, standard allocator destruction or release, direct
+`std::default_delete` and standard or ranges destruction algorithms. Ordinary
+new requires allocation and construction. Global placement new requires
+construction. Keep allocations from new with a matching RAII owner. Never
+route them to an unrelated allocator. Normal RAII, make_unique, owner reset
+and scope exit require no manual lifetime grant.
+
+LCPP016 checks the incoming pointer when constructing or resetting a unique_ptr.
+A known borrow such as `other.get()`, a tracked alias or `vector.data()` cannot
+become a new owner. Transfer the existing owner by value. A genuine release
+transfers cleanup responsibility and a matching owner can adopt the result.
+
+```cpp
+auto a = std::make_unique<int>(42);
+auto p = a.get();
+std::unique_ptr<int> b(p);       // LCPP016
+auto next = lcpp::move(a);       // transfer the original owner instead
+```
+
+These checks cover recognized declarations and visible origins. A custom deleter,
+unmodeled external API or unknown incoming pointer still needs an ownership contract.
+
+LCPP015 tracks allocation sites, element offsets and the release state of
+the whole block within a function. The checker follows local pointer copies,
+ordinary pointer arithmetic, indexing and common placement new expressions.
+Constant offsets identify distinct elements. Constant allocation counts allow
+bounds and deallocation count checks. Release requires the original base even
+when the extent is unknown.
+
+```cpp
+auto p = lcpp::allocate(&pool, 4);
+auto q = lcpp::construct_at(p + 2, 42);
+lcpp::destroy_at(q);
+lcpp::deallocate(&pool, p, 4);
+```
+
+An authorized module may destroy and reconstruct individual elements through
+a pointer from `unique_ptr<T[]>::get()`. Restore live elements before the
+default deleter runs, including on failure paths. A borrow never grants the
+right to release the array. A pointer returned by `release()` carries cleanup
+responsibility. Use a matching array owner for array new.
+
+A runtime index or differing offsets at a control-flow join can give a known
+block with an unknown element. An unknown index still permits a diagnostic
+after release. Construction or destruction at such an index loses precise
+element state. The checker does not prove dynamic indices, allocator identity,
+all alias relationships, custom allocator behavior or opaque calls. An accepted
+operation with missing facts still requires the caller to uphold the contract.
+No extra runtime metadata is added.
+
+## Deferred cleanup
+
+Include `<limited_cpp/defer.hpp>`. Each guard owns its callback by value. An active guard
+invokes it once at destruction, including on early return. Guards in a scope are destroyed
+in reverse construction order. Bind the result immediately. A discarded temporary runs
+at the end of the expression.
+
+```cpp
+auto rollback = lcpp::defer([p]() noexcept { undo(p); });
+if (!commit(p))
+  return;
+rollback.cancel();
+```
+
+Use `LCPP_DEFER([p]() noexcept { close(p); });` when no name is needed. The callback must
+support a nonthrowing zero-argument call as an lvalue, genuine nonthrowing move and
+nonthrowing destruction. Its return value is ignored. Guards cannot be copied or assigned.
+`lcpp::move` transfers the pending action. `lcpp::swap` exchanges the callable and active
+state between guards of the same type. Repeated cancellation is safe. Captures remain
+alive until the guard is destroyed.
+
+For inline, straight-line cleanup lambdas the checker snapshots tracked pointer
+captures and applies recognized accesses, construction, destruction and release
+at the guard's cleanup point. Order the guards so destruction runs before
+deallocation. Conditional bodies and indirect callbacks need manual review.
+
+The checker treats automatic destruction of a local SDK guard as a use of its tracked
+captures. Cancel directly on the named guard before consuming a dependency or invalidating
+borrowed storage. Cancellation does not permit a captured local address to escape.
+The analysis cannot see through arbitrary wrappers, indirect cancellation or opaque callbacks.
+
+## Access to persistent state
+
+LCPP013 checks escapes from mutable globals, function statics and thread-local storage.
+Local use is allowed. Return an independent snapshot or a Lease by value.
+Bare reference signatures remain subject to LCPP001.
+
+```cpp
+thread_local int count;
+int snapshot() { return count; }
+auto writer() { return lease::access::make_rw(count); }
+const int* leak() { return &count; }  // LCPP013
+```
+
+A pointer to const still observes changes. A pointer copied out of a Lease also carries
+an address. The checker conservatively treats persistent pointer slots and pointer-bearing
+aggregates as possible sources of borrowed access. A pointer to an immutable non-TLS
+constant is allowed.
+
+Keep TLS permissions on the owning thread. At a known asynchronous or annotated escape
+boundary, send an independent value or acquire a Lease on the destination thread for
+that thread's own instance. The check follows visible origins within one function.
+It cannot recover a TLS origin hidden behind an opaque factory or prove thread affinity.
+The owner must keep the object alive and coordinate access. Lease checks conflicting
+roots in Debug. Release code must uphold the same contract.
+
+## Storage and escape
+
+A binding address such as `&v` differs from a pointer into v. For known operations on standard unique_ptr, vector, deque, array and basic_string, the latter includes get, data, c_str, addresses of indexed elements, front, back and at, and common iterator accessors. Copies of such handles carry their acquisition site.
+
+After reset, release, reserve, resize, clear, shrink_to_fit, push/pop, insert, erase, emplace, assign, append, replace or a non-self SDK swap, obtain a fresh internal borrow before using it. This conservative rule applies even if the particular operation would preserve an address. The checker does not infer capacity, element ranges or whether a new element exists. Using a borrow only before the change is fine.
+
+```cpp
+auto p = v.data();
+v.push_back(42);
+p = v.data();        // refresh the live pointer binding
+read(*p);            // v now has an element
+```
+
+Local addresses, array decay, local Lease handles and tracked copies in closures or containers must not escape through returns, outer scopes, static storage, nonlocal writes or known asynchronous boundaries. These include recognized FF flows and functions marked `[[clang::annotate("lcpp.escape")]]`. Do not obtain a raw address from a Lease with address-of, addressof, explicit arrow calls, array decay or a known storage accessor. Read a value in place or pass the permission.
+
+## Analysis boundaries
+
+The plugin joins live, consumed and possibly consumed states over each function's CFG. It follows local pointer loads one level at a time. Writes through a pointer update a local pointer when all paths establish the same target. Fields and array elements can share a conservative origin set. Repeating a condition does not recover path correlations. New loop-local declarations start fresh lifetimes. Consumption in functions with unsupported exception or coroutine flow is rejected.
+
+Independent copies include scalar data, recursively independent trivially copyable aggregates and recognized standard value containers with ordinary allocators. Custom types, indirect mutations, iterator adaptors, heap ownership graphs, FF slot occupancy and cross-thread lifetimes require review. No analysis proves arbitrary library effects or whole-program memory safety.
+
+Unknown external calls are permitted. Enable `limited_cpp_enable(app ROOTS app AUDIT_UNKNOWN)` or `-fplugin-arg-lcpp-audit-unknown` for nonblocking remarks on unmodeled calls receiving tracked local borrows. Check whether the function retains the address. Mark known escaping interfaces only after reviewing the implementation.
+
+CMake promotes `-Wreturn-stack-address` to an error. A native Clang error can stop plugin analysis for that translation unit. Repair it and rebuild to see remaining checks.
