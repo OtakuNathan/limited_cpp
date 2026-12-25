@@ -7,7 +7,7 @@ description: >-
   (lease, flux_foundry, jacquard, portal). Activate whenever authoring or
   modifying targets with limited_cpp_enable, fixing LCPP000-LCPP018 /
   LCPP101-LCPP109 / LCPP-AUDIT diagnostics, or composing code with lease,
-  flux_foundry, jacquard LeaseAccess, and portal.
+  flux_foundry, jacquard PointerAccess, and portal.
 ---
 
 # Limited C++ v0.3 Guide
@@ -63,10 +63,11 @@ Pointers remain usable for synchronous local work (`[p = &n]{ return *p; }`, `Sc
 
 - **`lease`**: Use `la::make_rw(obj)`, `la::make_ro(obj)`, `rw.borrow_ro()`, `la::access(rw)->...`, `la::value(ro)`, and `rw.assign(v)`. `rw.downgrade()` and `la::enable_shared(rw)` consume `rw` (`LCPP101` if reused). Avoid `rw.write(lambda)` / `ro.read(lambda)` and `rw = v` in business code.
 - **`flux_foundry` (FF)**: Take `ff::result_t<T, E>` **by value** in `ff::then`, `ff::on_error`, and `receiver::emplace(value_type r)`. Extract move-only payloads via `auto x = lcpp::move(in).value();`. Mark step lambdas `noexcept`, prefer `-fno-exceptions -DFLUX_FOUNDRY_NO_EXCEPTION_STRICT=1`, include FF with `-isystem` (or CMake `SYSTEM PRIVATE`), and use `ff::inplace_t<T>` (`emplace`/`steal`) for reusable slots. Never pass local-origin pointers/closures across `via`/`await`.
-- **`jacquard`**: Include `<jacquard/lease.hpp>` and inherit `Machine<Derived, jacquard::LeaseAccess>`:
-  - `guard_t` receives `GuardArg` (`la::shared_access<Derived>`) + optional `PayloadArg<P>` (`la::shared_access<const P>`).
-  - `trans_t` / `illegal_t` receive `TransArg` (`la::exclusive_access<Derived>`) + optional `PayloadArg<P>`.
-  - Always add `static_assert(Derived::validate_rulebook(), "incomplete rulebook");`. Debug builds abort if a guard leaks a reader into `trans_t`.
+- For **Jacquard**, define `SM_DEF`, include `<jacquard/machine.hpp>`, and inherit the generated `Machine<Derived, jacquard::PointerAccess>`.
+  - Guards receive `GuardArg` (`const Derived*`). Transition and illegal-event hooks receive `TransArg` (`Derived*`). Guards and transitions may also receive `PayloadArg<P>` (`const P*`).
+  - Use `self->field` and `payload->field`. Keep these borrowed pointers within the synchronous callback. Jacquard creates no Lease roots and cannot detect escaped pointers.
+  - Serialize access to each ordinary machine. Its reentry check provides no thread synchronization. Keep ownership with the caller and dispatch events through the value or an existing writer.
+  - Add `static_assert(Derived::validate_rulebook(), "incomplete rulebook");` after the class definition.
   - Use `jacquard/atomic_machine.hpp` for single-word lock-free state instead of `std::atomic`.
 - **`portal`**: Keep FFI/RPC glue (`module.cpp`, `const std::string&`, `std::shared_ptr<Transport>`, exceptions) in a `TRUSTED` directory or separate boundary TU; expose a narrow value/lease API into checked business TUs.
 

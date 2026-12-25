@@ -6,7 +6,7 @@ plugin=$(realpath "${1:-build/lcpp.so}")
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 files=(examples/demo.cpp examples/lease_ff.cpp examples/swap.cpp examples/defer.cpp examples/storage/lifetime.cpp examples/interop/inspect.cpp)
-if [[ -f ../jacquard_atomic/include/jacquard/lease.hpp ]]; then
+if [[ -f ../smgen/include/jacquard/machine.hpp ]]; then
   files+=(examples/jacquard_lease_ff.cpp)
 fi
 for std in 14 20; do
@@ -17,7 +17,7 @@ for std in 14 20; do
     for file in "${files[@]}"; do
       clang++-19 -std=c++"$std" "${flags[@]}" -Werror=return-stack-address -Werror=unsequenced -Werror=conversion -Werror=dangling-gsl \
         -pthread -fno-exceptions -DFLUX_FOUNDRY_NO_EXCEPTION_STRICT=1 \
-        -Iinclude -I../lease/lease -isystem ../flux_foundry -I../jacquard_atomic/include \
+        -Iinclude -I../lease/lease -isystem ../flux_foundry -I../smgen/include \
         -fplugin="$plugin" -Xclang -add-plugin -Xclang lcpp \
         -fplugin-arg-lcpp-sdk="$PWD/include" -fplugin-arg-lcpp-roots="$PWD/examples" \
         -fplugin-arg-lcpp-{allocate,construct,destroy,deallocate}="$PWD/examples/storage" \

@@ -496,7 +496,7 @@ def check(case):
     file, code, std, run = case
     flags = [compiler, f'-std=c++{std}', '-I'+str(root/'include'),
              '-I'+str(root.parent/'lease/lease'), '-isystem',str(root.parent/'flux_foundry'),
-             '-I'+str(root.parent/'jacquard_atomic/include'), str(file)]
+             '-I'+str(root.parent/'smgen/include'), str(file)]
     if file.name in ('lease_ff.cpp', 'jacquard_lease_ff.cpp'):
         flags += ['-pthread','-fno-exceptions','-DFLUX_FOUNDRY_NO_EXCEPTION_STRICT=1']
     if code:
@@ -579,7 +579,7 @@ with tempfile.TemporaryDirectory() as folder:
     structured.write_text('struct A {int n;}; int f(A a){auto& [x]=a;return x;}')
     jobs.append((structured,'001',20,False))
     jobs += [(root/'examples/lease_ff.cpp',None,s,True) for s in (14,20)]
-    if (root.parent/'jacquard_atomic/include/jacquard/lease.hpp').is_file():
+    if (root.parent/'smgen/include/jacquard/machine.hpp').is_file():
         jobs += [(root/'examples/jacquard_lease_ff.cpp',None,s,True) for s in (14,20)]
     with ThreadPoolExecutor(4) as pool:
         errors = list(filter(None,pool.map(check,jobs)))

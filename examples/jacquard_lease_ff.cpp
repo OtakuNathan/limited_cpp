@@ -1,5 +1,4 @@
 #include <flow/flow.h>
-#include <jacquard/lease.hpp>
 #include <lease.hpp>
 #include <limited_cpp/move.hpp>
 #include <memory/inplace_t.h>
@@ -15,7 +14,7 @@ struct Decision {
   bool verified;
 };
 
-struct ReviewFlow : jacquard::Review::Machine<ReviewFlow, jacquard::LeaseAccess> {
+struct ReviewFlow : jacquard::Review::Machine<ReviewFlow, jacquard::PointerAccess> {
   int threshold = 60;
   int final_score = 0;
   int rejected_events = 0;
@@ -26,14 +25,14 @@ struct ReviewFlow : jacquard::Review::Machine<ReviewFlow, jacquard::LeaseAccess>
   struct PassGuard {
     bool operator()(guard_t<State::Reviewing, Event::Decide, State::Approved>,
                     GuardArg self, PayloadArg<Decision> d) const noexcept {
-      return la::value(d).verified && la::value(d).score >= la::value(self).threshold;
+      return d->verified && d->score >= self->threshold;
     }
   };
   struct FailGuard {
     bool operator()(guard_t<State::Reviewing, Event::Decide, State::Rejected>,
                     GuardArg self, PayloadArg<Decision> d) const noexcept {
-      return la::value(d).verified && la::value(d).score >= 0 &&
-             la::value(d).score < la::value(self).threshold;
+      return d->verified && d->score >= 0 &&
+             d->score < self->threshold;
     }
   };
   struct OnSubmit {
@@ -46,7 +45,7 @@ struct ReviewFlow : jacquard::Review::Machine<ReviewFlow, jacquard::LeaseAccess>
     template <State T>
     bool operator()(trans_t<State::Reviewing, Event::Decide, T>,
                     TransArg self, PayloadArg<Decision> d) const noexcept {
-      la::access(self)->final_score = la::value(d).score;
+      self->final_score = d->score;
       return true;
     }
   };
@@ -59,7 +58,7 @@ struct ReviewFlow : jacquard::Review::Machine<ReviewFlow, jacquard::LeaseAccess>
   };
   struct OnIllegal {
     void operator()(illegal_t, TransArg self) const noexcept {
-      ++la::access(self)->rejected_events;
+      ++self->rejected_events;
     }
   };
 
@@ -87,8 +86,12 @@ int main() {
   slot.emplace();
   auto machine = slot.steal();
 
-  if (!machine.dispatch<ReviewFlow::Event::Submit>())
-    return 1;
+  {
+    // Dispatch through an existing writer. Jacquard only borrows callback pointers.
+    auto rw = la::make_rw(machine);
+    if (!la::access(rw)->dispatch<ReviewFlow::Event::Submit>())
+      return 1;
+  }
   // Unverified decision must be rejected by both fork guards and trigger OnIllegal.
   if (machine.dispatch<ReviewFlow::Event::Decide>(Decision{95, false}))
     return 2;
