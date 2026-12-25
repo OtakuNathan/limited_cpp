@@ -1,0 +1,10 @@
+lcpp-lto    base ns   test ns   ratio   across-process range
+packet16            1.628     1.627   0.999   [0.997, 1.001]
+packet256           6.469     6.442   0.999   [0.998, 1.001]
+pointer256          6.438     6.457   0.999   [0.993, 1.006]
+unique_ptr          0.207     0.207   1.000   [1.000, 1.002]
+lcpp-split    base ns   test ns   ratio   across-process range
+packet16            1.833     1.646   0.902   [0.895, 0.905]
+packet256          13.653     9.539   0.696   [0.507, 1.400]
+pointer256         13.643     7.275   0.536   [0.402, 0.750]
+unique_ptr          2.894     3.308   1.143   [1.143, 1.143]

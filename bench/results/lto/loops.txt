@@ -1,0 +1,41 @@
+g++-lto
+    18a0:	48 8b 4d 00          	mov    0x0(%rbp),%rcx
+    18a4:	89 c2                	mov    %eax,%edx
+    18a6:	ff c0                	inc    %eax
+    18a8:	48 8d 59 01          	lea    0x1(%rcx),%rbx
+    18ac:	48 89 5d 00          	mov    %rbx,0x0(%rbp)
+    18b0:	41 39 c4             	cmp    %eax,%r12d
+    18b3:	75 eb                	jne    18a0 <unsigned long owners<false>(unsigned int)+0x30>
+    1930:	48 8b 4d 00          	mov    0x0(%rbp),%rcx
+    1934:	89 c2                	mov    %eax,%edx
+    1936:	ff c0                	inc    %eax
+    1938:	48 8d 59 01          	lea    0x1(%rcx),%rbx
+    193c:	48 89 5d 00          	mov    %rbx,0x0(%rbp)
+    1940:	41 39 c4             	cmp    %eax,%r12d
+    1943:	75 eb                	jne    1930 <unsigned long owners<true>(unsigned int)+0x30>
+g++-aligned
+    1a00:	48 8b 4d 00          	mov    0x0(%rbp),%rcx
+    1a04:	89 c2                	mov    %eax,%edx
+    1a06:	ff c0                	inc    %eax
+    1a08:	48 8d 59 01          	lea    0x1(%rcx),%rbx
+    1a0c:	48 89 5d 00          	mov    %rbx,0x0(%rbp)
+    1a10:	41 39 c4             	cmp    %eax,%r12d
+    1a13:	75 eb                	jne    1a00 <unsigned long owners<false>(unsigned int)+0x50>
+    1ac0:	48 8b 4d 00          	mov    0x0(%rbp),%rcx
+    1ac4:	89 c2                	mov    %eax,%edx
+    1ac6:	ff c0                	inc    %eax
+    1ac8:	48 8d 59 01          	lea    0x1(%rcx),%rbx
+    1acc:	48 89 5d 00          	mov    %rbx,0x0(%rbp)
+    1ad0:	41 39 c4             	cmp    %eax,%r12d
+    1ad3:	75 eb                	jne    1ac0 <unsigned long owners<true>(unsigned int)+0x60>
+clang++-19-lto
+    30e0:	4c 8b 30             	mov    (%rax),%r14
+    30e3:	49 ff c6             	inc    %r14
+    30e6:	ff c9                	dec    %ecx
+    30e8:	4c 89 30             	mov    %r14,(%rax)
+    30eb:	75 f3                	jne    30e0 <unsigned long owners<false>(unsigned int)+0x20>
+    3160:	4c 8b 30             	mov    (%rax),%r14
+    3163:	49 ff c6             	inc    %r14
+    3166:	ff c9                	dec    %ecx
+    3168:	4c 89 30             	mov    %r14,(%rax)
+    316b:	75 f3                	jne    3160 <unsigned long owners<true>(unsigned int)+0x20>

@@ -1,0 +1,30 @@
+clang++-19-lto    base ns   test ns   ratio   across-process range
+packet16            1.628     1.628   1.001   [1.000, 1.001]
+packet256           6.440     6.464   1.000   [0.997, 1.011]
+pointer256          6.408     6.399   1.004   [0.991, 1.009]
+unique_ptr          0.206     0.206   1.000   [0.999, 1.000]
+clang++-19-split    base ns   test ns   ratio   across-process range
+packet16            1.815     1.633   0.899   [0.897, 0.912]
+packet256          10.002    13.330   1.347   [0.686, 1.390]
+pointer256          9.912     7.082   0.712   [0.517, 0.744]
+unique_ptr          3.085     3.497   1.134   [1.133, 1.138]
+clang++-19-thin    base ns   test ns   ratio   across-process range
+packet16            1.626     1.628   1.001   [0.999, 1.003]
+packet256           9.240     9.237   0.999   [0.986, 1.002]
+pointer256          9.282     6.673   0.709   [0.507, 0.735]
+unique_ptr          0.206     0.206   1.000   [1.000, 1.000]
+g++-aligned    base ns   test ns   ratio   across-process range
+packet16            1.669     1.669   0.999   [0.998, 1.002]
+packet256           6.410     7.038   1.091   [1.057, 1.133]
+pointer256          6.436     6.368   0.968   [0.951, 1.021]
+unique_ptr          0.206     0.206   1.000   [0.999, 1.001]
+g++-lto    base ns   test ns   ratio   across-process range
+packet16            1.670     1.669   0.999   [0.998, 1.000]
+packet256           6.688     7.174   1.086   [1.077, 1.111]
+pointer256          6.496     6.430   0.991   [0.929, 1.007]
+unique_ptr          0.206     0.411   2.000   [2.000, 2.000]
+g++-split    base ns   test ns   ratio   across-process range
+packet16            1.763     1.806   1.024   [1.023, 1.026]
+packet256           9.503    12.311   1.289   [0.747, 1.330]
+pointer256          9.413     6.305   0.671   [0.486, 0.690]
+unique_ptr          3.085     3.907   1.266   [1.266, 1.267]

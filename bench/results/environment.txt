@@ -1,0 +1,6 @@
+CPU 4 -std=c++14 -O3 -march=native -DNDEBUG -fno-lto -Icompat -I.. -I../../lease/lease
+Model name:                              AMD Ryzen 5 7640HS w/ Radeon 760M Graphics
+g++ (Debian 14.2.0-19) 14.2.0
+Debian clang version 19.1.7 (3+b1)
+fa0d033b234a68266e0c1eaae01c28fc84355b21c7ee3c3dc6141760ba959e05  dynamic_array.h
+lease f99738a73fdfef0fcd3684b6e63e746273283345

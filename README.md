@@ -1,0 +1,72 @@
+# Limited C++ v0.2
+
+**Less is more. 万物皆值，权限亦然。**
+
+一个在 Clang 19 编译期间检查业务代码的 C++ 方言原型。插件只读取 AST 和函数内 CFG，错误由 Clang 直接报告。合法程序沿用标准 C++ 的 ABI、析构和优化流程。
+
+```cpp
+#include <limited_cpp/move.hpp>
+#include <memory>
+
+int read(std::unique_ptr<int> p) { return *p; }
+
+int main() {
+    auto p = std::make_unique<int>(42);
+    int answer = read(lcpp::move(p));
+    // 再访问 p 或给它赋值都会报错。
+    return answer != 42;
+}
+```
+
+## 在本机运行
+
+Linux、Clang 和 LLVM 19.1.7、CMake 3.27+、Ninja、Python 3。已测试 Debian 13 的 clang-19、llvm-19-dev、libclang-cpp19 和 libclang-19-dev。完整验收需要相邻的 `../lease`、`../flux_foundry` 源码。插件和基础样例不依赖这两个仓库。
+
+```sh
+./verify.sh
+./build/example14
+./build/example20
+```
+
+如果缺少 Clang C++ 开发头文件，脚本用 apt 下载与 clang-19 同版本的 libclang-19-dev，解压到构建目录的 sdk 子目录，不安装系统包。已有开发头文件也可以直接构建。
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-19
+cmake --build build
+ctest --test-dir build -V
+```
+
+非系统路径可用 `-DCLANG_HEADERS=/path/to/include` 指定包含 clang/Frontend 的目录。插件本身用 C++17，业务样例和诊断测试覆盖 C++14、C++20。Python 只参与验收。仓库保留 v0.1 的 Python launcher、验收用例和 dynamic_array.h。
+
+## 接入业务目标
+
+在使用同版本 Clang 的 CMake 工程中从源码引入。ROOTS 应覆盖业务源码及业务头文件。TRUSTED 可选，只列出经过审查的底层实现目录。
+
+```cmake
+add_subdirectory(../limited_cpp limited_cpp-build)
+add_executable(app app/main.cpp)
+limited_cpp_enable(app ROOTS app include TRUSTED app/detail/runtime)
+```
+
+只检查启用插件的 C++ 编译目标。主源文件必须位于检查范围内。路径按真实目录边界解析，宏按展开位置检查。范围外的头文件默认交给普通 C++，因此构建配置和目录划分需要独立审核。插件更新会使受检目标重新编译。
+
+直接试一个失败用例，预期得到 LCPP003。
+
+```sh
+clang++-19 -std=c++14 -fsyntax-only -fplugin="$PWD/build/lcpp.so" \
+  -Xclang -add-plugin -Xclang lcpp \
+  -fplugin-arg-lcpp-sdk="$PWD/include" \
+  -fplugin-arg-lcpp-roots="$PWD/limited-cpp-v0.1/tests" \
+  limited-cpp-v0.1/tests/bad_capture.cpp
+```
+
+## 验收与阅读
+
+- [语言契约与边界](docs/contracts.md) · [诊断手册](docs/diagnostics.md)
+- [指针、unique_ptr、算法](examples/demo.cpp) · [Lease、FF、稳定 Owner 与可复用槽位](examples/lease_ff.cpp)
+- [规则测试](tests/check.py) 先用普通 Clang 确认负例合法，再要求插件给出指定错误。单独验证加载失败、配置、头文件、宏和目标文件生成。
+- 在根目录执行 `./bench/lcpp.sh` 复跑 [lcpp::move 与 LTO 基准](bench/README.md)。性能数据只描述样例，静态契约无须依赖 LTO。
+
+## License
+
+[MIT](LICENSE) © 2026 Nathan Wu

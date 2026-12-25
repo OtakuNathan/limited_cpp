@@ -1,0 +1,13 @@
+PASS good: CMake build and executable
+PASS ref: blocked with LCPP001
+PASS alias: blocked with LCPP001
+PASS deduced: blocked with LCPP001
+PASS capture: blocked with LCPP003
+PASS mutex: blocked with LCPP002
+PASS shared: blocked with LCPP002
+PASS move: blocked with LCPP004
+PASS cv: blocked with LCPP002
+PASS atomic: blocked with LCPP002
+PASS return: blocked with LCPP001
+PASS template: blocked with LCPP001
+All 12 acceptance cases passed.
