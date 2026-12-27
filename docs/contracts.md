@@ -11,6 +11,7 @@ At each call, identify the value being passed, the storage it depends on, and th
 | `lcpp::move(x)` | Consume x permanently, even for a scalar or pointer, an ignored result or a library call taking a const reference. |
 | `return x` | Return the local naturally and allow copy elision. |
 | `lcpp::swap(a,b)` | Exchange values and the dependencies they carry. Both bindings remain live. |
+| `auto old = std::exchange(slot, next)` | Extract the old value and leave the replacement in the slot. A discarded result triggers LCPP019. |
 | `la::access(x)` | Address a value, pass a pointer through unchanged, or use an existing Lease. |
 | `la::value(cap)` | Clone the payload. Independent data can outlive the original. Pointer-bearing copies can retain dependencies. |
 | `rw.borrow_ro()` | Keep the writer. Lease enforces reader and writer restrictions. |
@@ -82,6 +83,10 @@ read(*q);            // LCPP101
 ```
 
 Swap exchanges Lease handles without exchanging their targets. An exchange that lets a shorter-lived borrow escape is rejected. A future cross-allocator relocation operation must preserve the source on failure and consume it on success. This release provides no relocation primitive.
+
+Use `std::exchange` when you need the previous value. For example, `return std::exchange(slot, {})` extracts a pending result. For a known non-null callback, `std::exchange(callback, nullptr)()` clears the slot before invoking it. When only the new state matters, use a fresh binding, a named mutation such as `assign` or `emplace`, or ordinary assignment for a scalar.
+
+LCPP019 rejects directly discarded results, including explicit casts to void, discarded conditional arms, and discarded operands of the built-in comma operator. It applies to scalars and objects. The checker identifies the standard declaration, including through a using declaration. A dependent call whose overload depends on argument-dependent lookup is checked when instantiated. This is a check at the call site. It does not track the later use of a saved result or resolve calls through arbitrary function pointers.
 
 ## Evaluation order
 

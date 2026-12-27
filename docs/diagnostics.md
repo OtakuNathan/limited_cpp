@@ -24,6 +24,7 @@ Read the failing operation and the evidence notes together. Establish what must 
 | `LCPP016` | A unique_ptr constructor or reset adopts a known borrow | Keep the borrow or transfer the original owner via `lcpp::move`. Never adopt another owner's `get()` result. |
 | `LCPP017` | Unchecked or unauthorized reinterpretation | Use a direct `lcpp::unsafe_reinterpret_cast<T*>(p)` inside a module with `UNSAFE_REINTERPRET`. Check alignment, lifetime and permitted access. |
 | `LCPP018` | Missing or invalid allocator compatibility query | Implement `bool can_deallocate_from(Source) const noexcept` on the destination. Keep the source allocator if compatibility is unknown. |
+| `LCPP019` | Discarded the previous value from `std::exchange` | Use the previous value. For replacement alone, initialize a new binding, use a named update, or assign a scalar directly. |
 | `-Werror=dangling-gsl` | Borrow from a temporary owner | Bind the owner to a local before borrowing. |
 | LCPP101 | A binding or alias was used after transfer | Save independent input before transfer or use the destination. |
 | LCPP102 | Some paths can reach a consumed binding | End those paths early or move the use into the live branch. |
@@ -43,6 +44,7 @@ Read the failing operation and the evidence notes together. Establish what must 
 |---|---|
 | `send(lcpp::move(req), req.id)` | `int id = req.id; send(lcpp::move(req), id);` for an integer snapshot |
 | `std::swap(a,b)` | `lcpp::swap(a,b)` for eligible independent locals with the SDK header |
+| `(void)std::exchange(slot, next)` | `return std::exchange(slot, next)` when the caller needs the old value. For an update alone, use the slot's named operation. |
 | `auto p = ro->items.data();` | `int x = ro->items[0];` for a nonempty sequence when only one integer is needed |
 | `auto p = owner.get(); owner.reset(); read(*p);` | Read before reset if the old value is needed. After reset only access a new live resource. |
 | `auto it = v.begin(); v.reserve(n); read(*it);` | Reserve first. Then check that v is nonempty and obtain a fresh iterator. |

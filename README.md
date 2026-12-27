@@ -66,14 +66,16 @@ limited_cpp_enable(app ROOTS app include TRUSTED app/detail/runtime)
 
 只检查启用插件的 C++ 编译目标。主源文件必须位于检查范围内。路径按真实目录边界解析，宏按展开位置检查。范围外的头文件默认交给普通 C++，因此构建配置和目录划分需要独立审核。插件更新会使受检目标重新编译。
 
-直接试一个失败用例，预期得到 LCPP003。
+用 `std::exchange(slot, next)` 取出旧值时，可以返回旧值、传给其他函数或直接调用取出的回调。只想更新状态时，使用类型提供的具名操作或直接给标量赋值。
+
+下面的例子中，`take` 返回旧字符串，`reset` 丢弃旧值，只有后者会触发 LCPP019。
 
 ```sh
 clang++-19 -std=c++14 -Werror=conversion -Werror=dangling-gsl -Werror=unsequenced -Werror=return-stack-address -fsyntax-only -fplugin="$PWD/build/lcpp.so" \
   -Xclang -add-plugin -Xclang lcpp \
   -fplugin-arg-lcpp-sdk="$PWD/include" \
-  -fplugin-arg-lcpp-roots="$PWD/limited-cpp-v0.1/tests" \
-  limited-cpp-v0.1/tests/bad_capture.cpp
+  -fplugin-arg-lcpp-roots="$PWD/tests" \
+  tests/discarded_exchange.cpp
 ```
 
 ## 验收与阅读

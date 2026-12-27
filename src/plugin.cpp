@@ -3,6 +3,8 @@
 #include <clang/AST/RecursiveASTVisitor.h>
 #include <clang/Frontend/CompilerInstance.h>
 #include <clang/Frontend/FrontendPluginRegistry.h>
+#include <llvm/ADT/SmallPtrSet.h>
+#include <llvm/ADT/SmallVector.h>
 #include <llvm/ADT/StringSet.h>
 
 namespace limited {
@@ -66,6 +68,7 @@ bool Check::report(SourceLocation loc, llvm::StringRef code, std::string message
                            "lcpp::move or keep the borrow.")
           .Case("LCPP017", "Use lcpp::unsafe_reinterpret_cast directly in a module granted "
                            "UNSAFE_REINTERPRET. Keep the owner and the original allocation base.")
+          .Case("LCPP019", "Use the previous value or replace the call with a named state change.")
           .Case("LCPP101", "Save independent data before transfer. A consumed binding cannot be reused.")
           .Case("LCPP102", "Return from the consuming path or limit this use to a live path.")
           .Case("LCPP103", "Create a fresh binding or use a reusable storage slot.")
@@ -265,11 +268,86 @@ struct OutsideFunction : ConstEvaluatedExprVisitor<OutsideFunction> {
   }
 };
 
+bool standardExchange(const CallExpr *call, const FunctionDecl *callee) {
+  auto matches = [](const NamedDecl *d) {
+    return d->getIdentifier() && d->getName() == "exchange" && stdName(d);
+  };
+  if (callee)
+    return matches(callee);
+  // A qualified call in an uninstantiated template can already be unambiguous.
+  // If ADL can select a user overload, wait for the specialization instead.
+  auto *lookup = dyn_cast<UnresolvedLookupExpr>(call->getCallee()->IgnoreParenImpCasts());
+  if (!lookup || lookup->requiresADL() || lookup->decls_begin() == lookup->decls_end())
+    return false;
+  for (auto *d : lookup->decls())
+    if (!matches(d->getUnderlyingDecl()))
+      return false;
+  return true;
+}
+
 class Visitor : public RecursiveASTVisitor<Visitor> {
   Check &ck;
   std::set<FunctionDecl *> analyzed;
   std::set<const Expr *> directPrimitives;
   std::set<const Expr *> indexedArrays;
+  // Use the current visitor path. Building a translation-unit parent map would
+  // also walk all the library headers outside the business roots.
+  llvm::SmallVector<const Stmt *, 32> path;
+  llvm::SmallPtrSet<const Stmt *, 8> unevaluated;
+
+  bool discardedExchange() const {
+    for (auto *s : path)
+      if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, RequiresExpr>(s) ||
+          unevaluated.contains(s))
+        return false;
+    // Only transparent wrappers, the selected conditional arm and the right
+    // operand of a built-in comma propagate the outer use of the old value.
+    for (size_t i = path.size(); i > 1; --i) {
+      auto *child = path[i - 1];
+      auto *parent = path[i - 2];
+      if (isa<ExprWithCleanups, CXXBindTemporaryExpr, MaterializeTemporaryExpr,
+              ImplicitCastExpr, ParenExpr, ConstantExpr, StmtExpr>(parent))
+        continue;
+      // C++14 materializes an elidable copy in a class-valued conditional.
+      if (auto *ctor = dyn_cast<CXXConstructExpr>(parent); ctor && ctor->isElidable())
+        continue;
+      if (auto *cast = dyn_cast<ExplicitCastExpr>(parent))
+        return cast->getType()->isVoidType();
+      if (auto *cond = dyn_cast<ConditionalOperator>(parent)) {
+        if (child == cond->getCond())
+          return false;
+        continue;
+      }
+      if (auto *op = dyn_cast<BinaryOperator>(parent)) {
+        if (op->getOpcode() != BO_Comma)
+          return false;
+        if (child == op->getLHS())
+          return true;
+        continue;
+      }
+      if (auto *branch = dyn_cast<IfStmt>(parent))
+        return child == branch->getThen() || child == branch->getElse() || child == branch->getInit();
+      if (auto *loop = dyn_cast<ForStmt>(parent))
+        return child == loop->getInit() || child == loop->getInc() || child == loop->getBody();
+      if (auto *loop = dyn_cast<CXXForRangeStmt>(parent))
+        return child == loop->getInit() || child == loop->getBody();
+      if (auto *loop = dyn_cast<WhileStmt>(parent))
+        return child == loop->getBody();
+      if (auto *loop = dyn_cast<DoStmt>(parent))
+        return child == loop->getBody();
+      if (auto *sw = dyn_cast<SwitchStmt>(parent))
+        return child == sw->getInit() || child == sw->getBody();
+      if (auto *label = dyn_cast<SwitchCase>(parent))
+        return child == label->getSubStmt();
+      if (auto *block = dyn_cast<CompoundStmt>(parent)) {
+        if (i > 2 && isa<StmtExpr>(path[i - 3]) && block->body_back() == child)
+          continue;
+        return true;
+      }
+      return isa<LabelStmt, AttributedStmt>(parent);
+    }
+    return false;
+  }
   void type(SourceLocation l, QualType t, bool exempt = false) {
     if (t.isNull() || !ck.business(l))
       return;
@@ -564,6 +642,18 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
 public:
   explicit Visitor(Check &c) : ck(c) {}
   bool shouldVisitTemplateInstantiations() const { return true; }
+  bool dataTraverseStmtPre(Stmt *s) {
+    path.push_back(s);
+    return true;
+  }
+  bool dataTraverseStmtPost(Stmt *) {
+    path.pop_back();
+    return true;
+  }
+  bool VisitDecltypeTypeLoc(DecltypeTypeLoc loc) {
+    unevaluated.insert(loc.getUnderlyingExpr());
+    return true;
+  }
   bool TraverseDecl(Decl *d) {
     if (!d)
       return true;
@@ -796,6 +886,8 @@ public:
     if (!ck.business(l))
       return true;
     auto *f = e->getDirectCallee();
+    if (standardExchange(e, f) && discardedExchange())
+      ck.report(l, "LCPP019", "discarded result of std::exchange hides a replacement");
     if (f && f->getIdentifier() && f->getName() == "unsafe_reinterpret_cast" &&
         name(f) == "lcpp::unsafe_reinterpret_cast") {
       directPrimitives.insert(e->getCallee()->IgnoreParenImpCasts());

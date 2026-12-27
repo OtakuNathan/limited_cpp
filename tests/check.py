@@ -7,10 +7,29 @@ from concurrent.futures import ThreadPoolExecutor
 
 root = pathlib.Path(__file__).resolve().parents[1]
 compiler, plugin = sys.argv[1:]
-old = root / 'limited-cpp-v0.1/tests'
-legacy = dict(good=None, ref='001', alias='001', deduced='001', capture='003',
-              mutex='002', shared='002', move='004', cv='002', atomic='002',
-              **{'return':'001', 'template':'001'})
+# The original C++14 cases run without SDK headers in their source. Keep
+# them available independently of the retired v0.1 launcher.
+legacy = [
+    ('good.cpp', None, '''struct ReadLease { int token; };
+struct Value {
+  Value() = default;
+  Value(const Value&) = delete;
+  Value(Value&&) noexcept {}
+};
+int get(ReadLease v) { return v.token; }
+int main() { auto f = [x=1]() {return x;}; return get({f()})!=1; }'''),
+    ('bad_ref.cpp', '001', 'void f(int& x) { ++x; }\nint main(){int i=0;f(i);}'),
+    ('bad_alias.cpp', '001', 'using Ref = int&;\nvoid f(Ref x) { ++x; }\nint main(){int i=0;f(i);}'),
+    ('bad_deduced.cpp', '001', 'int main(){int i=0; auto& a=i; return a;}'),
+    ('bad_capture.cpp', '003', 'int main(){int i=0;auto f=[&]{return i;};return f();}'),
+    ('bad_mutex.cpp', '002', '#include <mutex>\nusing M = std::mutex;\nint main(){M m; m.lock();m.unlock();}'),
+    ('bad_shared.cpp', '002', '#include <memory>\nint main(){auto x=std::make_shared<int>(1);return *x;}'),
+    ('bad_move.cpp', '004', 'struct X { X()=default; X(X&&) {} }; int main(){X x; X y(static_cast<X&&>(x));}'),
+    ('bad_cv.cpp', '002', '#include <condition_variable>\nint main(){ std::condition_variable cv; cv.notify_one(); }'),
+    ('bad_atomic.cpp', '002', '#include <atomic>\nint main(){ std::atomic<int> a(1); return a.load(); }'),
+    ('bad_return.cpp', '001', 'int i=1; decltype(auto) f(){return (i);} int main(){return f();}'),
+    ('bad_template.cpp', '001', 'template<class T> using Ref=T&; void f(Ref<int> v){++v;} int main(){int x=0;f(x);}'),
+]
 cases = [
 ('escape','006','int f(int x){auto p=&lcpp::move<int>;p(x);return x;}'),
 ('poison','004','struct A{ A(const A&&)noexcept{} };'),
@@ -492,6 +511,47 @@ cases += [
 ('unsafe_off_address','015',unsafe+live+'auto u=lcpp::unsafe_reinterpret_cast<std::uintptr_t>(p);auto r=lcpp::unsafe_reinterpret_cast<D*>(u);lcpp::destroy_at(q);'+release+'r->x=1;}'),
 ]
 
+exchange = '#include <utility>\nstruct V { int n; };\n'
+hints['019'] = 'Use the previous value'
+cases += [
+('exchange_drop','019',exchange+'void f(V* v){std::exchange(*v,{});}'),
+('exchange_scalar','019',exchange+'void f(int n){std::exchange(n,0);}'),
+('exchange_cleanup','019',exchange+'struct D{~D() noexcept {}}; void f(D* v){std::exchange(*v,{});}'),
+('exchange_using','019',exchange+'void f(V* v){using std::exchange; exchange(*v,{});}'),
+('exchange_template','019',exchange+'template<class T> void f(T* v){std::exchange(*v,T{});}'),
+('exchange_template_call','019',exchange+'template<class T> void f(T n){using std::exchange; exchange(n,T{});} void test(){f(1);}'),
+('exchange_void','019',exchange+'void f(int n){if(n) (void)(std::exchange(n,0));}'),
+('exchange_return_void','019',exchange+'void f(V* v){return static_cast<void>(std::exchange(*v,{}));}'),
+('exchange_loop','019',exchange+'void f(V* v){for(;v->n;std::exchange(*v,{})) {}}'),
+('exchange_loop_init','019',exchange+'void f(int n){for(std::exchange(n,1);n;--n) {}}'),
+('exchange_while','019',exchange+'void f(int n){while(n) std::exchange(n,0);}'),
+('exchange_do','019',exchange+'void f(int n){do std::exchange(n,0); while(n);}'),
+('exchange_range','019',exchange+'void f(int n){int a[]={n};for(auto i:a) std::exchange(i,0);}'),
+('exchange_label','019',exchange+'void f(int n){label: std::exchange(n,0);}'),
+('exchange_case','019',exchange+'void f(int n){switch(n){case 1: std::exchange(n,0);}}'),
+('exchange_comma','019',exchange+'int f(V* v){return (std::exchange(*v,{}),v->n);}'),
+('exchange_comma_tail','019',exchange+'void f(int n){(void)(n++,std::exchange(n,0));}'),
+('exchange_cond','019',exchange+'void f(V* v){v->n ? std::exchange(*v,{}) : V{};}'),
+('exchange_nested','019',exchange+'void f(int n){(n ? n : (++n, std::exchange(n,0)));}'),
+('exchange_stmt_drop','019',exchange+'void f(int n){({std::exchange(n,0);});}'),
+('exchange_stmt_take',None,exchange+'int f(int n){return ({std::exchange(n,0);});}'),
+('exchange_qualified_alias','019',exchange+'namespace lib=std;void f(int n){lib::exchange(n,0);}'),
+('exchange_template_twice','019',exchange+'template<class T>void f(T n){std::exchange(n,T{});} void test(){f(1);f(2L);}'),
+('exchange_take',None,exchange+'V f(V* v){return std::exchange(*v,{});}'),
+('exchange_bind',None,exchange+'int f(V* v){auto old=std::exchange(*v,{});return old.n;}'),
+('exchange_call',None,exchange+'void f(void (**cb)()){std::exchange(*cb,nullptr)();}'),
+('exchange_argument',None,exchange+'void use(V);void f(V* v){use(std::exchange(*v,{}));}'),
+('exchange_test',None,exchange+'void f(int n){if(std::exchange(n,0)) return;}'),
+('exchange_loop_test',None,exchange+'void f(int n){for(;std::exchange(n,0);) {}}'),
+('exchange_switch_test',None,exchange+'void f(int n){switch(std::exchange(n,0)){case 0: break;}}'),
+('exchange_cond_used',None,exchange+'V f(V* v){return v->n ? std::exchange(*v,{}) : V{};}'),
+('exchange_comma_used',None,exchange+'int f(int n){return (++n,std::exchange(n,0));}'),
+('exchange_other',None,exchange+'struct A{void exchange(V){}};void exchange(V,V);void f(){A{}.exchange({});exchange(V{},V{});}'),
+('exchange_adl',None,exchange+'namespace app{struct A{};void exchange(A,A);} template<class T>void f(T v){using std::exchange;exchange(v,T{});} void test(){f(app::A{});}'),
+('exchange_unevaluated',None,exchange+'bool f(int n){return noexcept((void)std::exchange(n,0));}'),
+('exchange_decltype',None,exchange+'int n;using R=decltype((std::exchange(n,0),1));'),
+]
+
 def check(case):
     file, code, std, run = case
     flags = [compiler, f'-std=c++{std}', '-I'+str(root/'include'),
@@ -520,6 +580,7 @@ def check(case):
     if (r.returncode != (1 if code else 0) or
         (code and f'error: [LCPP{code}]' not in r.stderr) or
         (code and hints[code] not in r.stderr) or
+        (code=='019' and r.stderr.count('error: [LCPP019]') != 1) or
         (code=='105' and 'note: conflicting ' not in r.stderr) or
         (code=='013' and 'storage declared here' not in r.stderr) or
         (code=='010' and file.stem.startswith('external_') and 'selected overload declared here' not in r.stderr) or
@@ -539,12 +600,27 @@ with tempfile.TemporaryDirectory() as folder:
     (tmp/'trusted/operators.hpp').write_text(
         'struct X{int operator&() const; int operator&&(X) const;};'
         'int operator,(X,X);int operator||(X,X);inline int internal(X a){return &a;}')
-    jobs = [(old/((('bad_' if code else '')+name)+'.cpp'),code,14,not code)
-            for name,code in legacy.items()]
+    jobs = []
+    programs = tmp/'legacy'
+    programs.mkdir()
+    for name, code, source in legacy:
+        file = programs/name
+        file.write_text(source+'\n')
+        jobs.append((file,code,14,not code))
+    jobs += [(root/'tests/discarded_exchange.cpp','019',s,False) for s in (14,20)]
     for name,code,source in cases:
         file = tmp/(name+'.cpp')
         file.write_text('#include <limited_cpp/move.hpp>\n'+source+'\n')
         jobs += [(file,code,s,False) for s in (14,20)]
+    for label, body in [
+        ('if_init','if(std::exchange(n,0); n) {}'),
+        ('switch_init','switch(std::exchange(n,0); n) {}'),
+        ('range_init','int a[]={1}; for(std::exchange(n,0); auto v:a) {}'),
+        ('attributed','if(n) [[likely]] std::exchange(n,0);'),
+    ]:
+        file = tmp/('exchange_'+label+'.cpp')
+        file.write_text(exchange+'void f(int n){'+body+'}')
+        jobs.append((file,'019',20,False))
     for condition, expected in [('true',None),('false','009')]:
         file = tmp/('conditional_'+condition+'.cpp')
         file.write_text('template<bool B> struct Id{explicit(B) Id(int);}; Id<'+condition+'> x(1);')
@@ -651,7 +727,15 @@ with tempfile.TemporaryDirectory() as folder:
                        'bool can_deallocate_from(A) const;', 'bool can_deallocate_from(A) noexcept;'):
             file.write_text(storage+'struct A{'+member+'};bool f(A a){return lcpp::can_deallocate_from(a,a);}')
             gate([load,sdk,roots,'-I'+str(root/'include'),f'-std=c++{std}'],'[LCPP018]')
-    print('24/24 compile gate checks passed')
+    (lib/'exchange.hpp').write_text('#include <utility>\n'
+        'inline void internal(int n){std::exchange(n,0);}\n'
+        '#define DROP(n) std::exchange(n,0)\n')
+    file.write_text('#include "library/exchange.hpp"\nvoid f(int n){internal(n);}')
+    gate([load,sdk,roots,trusted], None)
+    gate([load,sdk,roots], '[LCPP019]')
+    file.write_text('#include "library/exchange.hpp"\nvoid f(int n){DROP(n);}')
+    gate([load,sdk,roots,trusted], '[LCPP019]')
+    print('27/27 compile gate checks passed')
 
 # Check call-site instrumentation and use an isolated process for a deliberately
 # misaligned conversion. No dereference is needed to trigger the Debug check.

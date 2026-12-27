@@ -5,7 +5,7 @@ description: >-
   low-level modules under the Limited C++ v0.3 (lcpp.so) Clang 19 plugin, its
   SDK headers (move, swap, defer, storage, unsafe), and companion libraries
   (lease, flux_foundry, jacquard, portal). Activate whenever authoring or
-  modifying targets with limited_cpp_enable, fixing LCPP000-LCPP018 /
+  modifying targets with limited_cpp_enable, fixing LCPP000-LCPP019 /
   LCPP101-LCPP109 / LCPP-AUDIT diagnostics, or composing code with lease,
   flux_foundry, jacquard PointerAccess, and portal.
 ---
@@ -24,6 +24,7 @@ description: >-
 | `[&]` / `[&x]` lambda capture | `LCPP003` | `[x]`, `[x = lcpp::move(x)]`, or sync-only `[p = &x]` |
 | Throwing move / copy fallback / non-deleted `T(const T&&)` | `LCPP004` | Genuine `T(T&&) noexcept` (no alloc/copy inside); delete `T(const T&&) = delete` if declared |
 | `a = b` on class types / custom `operator=` | `LCPP005` | Fresh binding, named mutation (`rw.assign(v)`), `lcpp::swap`, or `ff::inplace_t<T>` |
+| Discarded `std::exchange(slot, next)`, including a cast to void | `LCPP019` | Use the previous value for extraction. For replacement alone use `assign`, `emplace`, a fresh binding, or ordinary scalar assignment. |
 | `std::move(x)` / `std::forward` / ref cast | `LCPP006` | Direct `lcpp::move(x)` (3-arg `std::move(first, last, out)` is allowed) |
 | Throwing dtor or `defer` callback; alloc/copy in move ctor | `LCPP007` | `~T() noexcept`, `noexcept` defer lambda; prepare resources before transfer |
 | `std::swap(a, b)` / partial swap | `LCPP008` | `lcpp::swap(a, b)` on complete mutable locals of the same replaceable type |
