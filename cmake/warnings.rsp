@@ -1,0 +1,13 @@
+-Werror
+-Wreturn-stack-address
+-Wunsequenced
+-Wdangling-gsl
+-Wconversion
+-Wuninitialized
+-Wsometimes-uninitialized
+-Wunused-result
+-Wimplicit-fallthrough
+-Wvla
+-Wparentheses
+-Wreturn-type
+-Wcast-qual

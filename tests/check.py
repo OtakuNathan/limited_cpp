@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 root = pathlib.Path(__file__).resolve().parents[1]
 compiler, plugin = sys.argv[1:]
+warning_policy = '@' + str(root / 'cmake/warnings.rsp')
 # The original C++14 cases run without SDK headers in their source. Keep
 # them available independently of the retired v0.1 launcher.
 legacy = [
@@ -47,7 +48,7 @@ cases = [
 ('after_sizeof',None,'int f(int x){auto y=lcpp::move(x);return sizeof(x);}'),
 ('consume_capture','104','int f(int x){auto cb=[n=x]()mutable{return lcpp::move(n);};return cb();}'),
 ('global','104','int x; auto y=lcpp::move(x);'),
-('ignored_global',None,'int x; auto y=sizeof(lcpp::move(x));'),
+('ignored_global',None,'thread_local int x; const auto y=sizeof(lcpp::move(x));'),
 ('member_copy','007','struct A{A(const A&) noexcept;};struct B{A a; B(B&& x) noexcept:a(x.a){} };'),
 ('ctor_placement',None,'#include <new>\nstruct A{int* p; A(A&& x) noexcept:p(x.p){::new(p) int(42);} };'),
 ('user_move',None,'int move(int x){return x;} int f(int x){move(x);return x;}'),
@@ -58,7 +59,7 @@ cases = [
 ('generic','001','template<class T> void f(T x){} void g(int x){f<int&>(x);}'),
 ('macro','001','#define BAD(T) T&\nvoid g(BAD(int) x);'),
 ('delete',None,'struct A { A(A&&)=delete; A(const A&&)=delete; A& operator=(const A&)=delete; };'),
-('computed',None,'template<bool B>struct A {A(A&&) noexcept(B){} }; A<true>* a;'),
+('computed',None,'template<bool B>struct A {A(A&&) noexcept(B){} }; A<true>* const a=nullptr;'),
 ('computed_bad','004','template<bool B>struct A {A(A&&) noexcept(B){} }; void f(A<false> a){A<false> b(static_cast<A<false>&&>(a));}'),
 ('fallback','004','struct A {A(const A&) noexcept;};void f(A x){auto y=lcpp::move(x);}'),
 ('new','007','struct A {int*p; A(A&&) noexcept:p(new int){} };'),
@@ -291,21 +292,21 @@ cases += [
 ('raw_output','013','int g;void f(int** p){*p=&g;}'),
 ('raw_access','013',lease+'int g;int* f(){return la::access(g);}'),
 ('raw_pointer','013','int g;int* const p=&g;int* f(){return p;}'),
-('global_value',None,'struct D{int x;};D g;D f(){return g;}'),
+('global_value',None,'struct D{int x;};const D g{};D f(){return g;}'),
 ('tls_value',None,'thread_local int g;int f(){auto p=&g;return *p;}'),
-('global_rw',None,lease+'int g;auto f(){return la::make_rw(g);}'),
-('static_ro',None,lease+'auto f(){static int g;auto h=la::make_ro(g);return h;}'),
+('global_rw','022',lease+'int g;auto f(){return la::make_rw(g);}'),
+('static_ro',None,lease+'auto f(){static const int g=0;auto h=la::make_ro(g);return h;}'),
 ('tls_rw',None,lease+'thread_local int g;auto f(){return la::make_rw(g);}'),
 ('tls_handoff','013',lease+'thread_local int g;[[clang::annotate("lcpp.escape")]] void send(la::shared_access<int>);void f(){auto h=la::make_ro(g);send(h);}'),
-('global_handoff',None,lease+'int g;[[clang::annotate("lcpp.escape")]] void send(la::shared_access<int>);void f(){auto h=la::make_ro(g);send(h);}'),
+('global_handoff',None,lease+'const int g=0;[[clang::annotate("lcpp.escape")]] void send(la::shared_access<const int>);void f(){auto h=la::make_ro(g);send(h);}'),
 ('global_record_pointer','013','struct D{int* p;};D g;int* f(){return g.p;}'),
 ('global_record_copy','013','struct D{int* p;};D g;D f(){return g;}'),
 ('global_indirect','013','int* p;int* f(){auto q=&p;return *q;}'),
 ('global_pointer_clone','013',lease+'int* p;int* f(){auto h=la::make_ro(p);return la::value(h);}'),
 ('global_record_value','013',lease+'struct D{int* p;};D g;D f(){auto h=la::make_ro(g);return la::value(h);}'),
 ('global_record_clone','013',lease+'struct D{int* p;};D g;D f(){auto h=la::make_ro(g);return h.clone();}'),
-('global_lease_snapshot',None,lease+'struct D{int n;};D g;D f(){auto h=la::make_ro(g);return la::value(h);}'),
-('global_internal',None,'int g;void f(){auto p=&g;++*p;}'),
+('global_lease_snapshot',None,lease+'struct D{int n;};const D g{};D f(){auto h=la::make_ro(g);return la::value(h);}'),
+('global_internal','022','int g;void f(){auto p=&g;++*p;}'),
 ('tls_read',None,lease+'thread_local int g;int f(){auto h=la::make_ro(g);return la::value(h);}'),
 ]
 hints['013']='Lease'
@@ -331,7 +332,7 @@ cases += [
 ('order_pointer_value',None,'void use(int*,int);void f(int x){auto p=&x;use(p,++x);}'),
 ('order_sequence',None,'int f(int x){return (++x, x && ++x ? x++ : ++x);}'),
 ('order_simple_assign',None,'int f(int x){x=x+1;return x;}'),
-('order_unevaluated',None,'int f(int x){return int(sizeof(++x))+x;}'),
+('order_unevaluated',None,'int f(int x){return int(sizeof(x)) + ++x;}'),
 ]
 cases += [
 ('defer_dead','101',defer+'void f(){auto g=lcpp::defer([]() noexcept {});auto h=lcpp::move(g);g.cancel();}'),
@@ -549,7 +550,111 @@ cases += [
 ('exchange_other',None,exchange+'struct A{void exchange(V){}};void exchange(V,V);void f(){A{}.exchange({});exchange(V{},V{});}'),
 ('exchange_adl',None,exchange+'namespace app{struct A{};void exchange(A,A);} template<class T>void f(T v){using std::exchange;exchange(v,T{});} void test(){f(app::A{});}'),
 ('exchange_unevaluated',None,exchange+'bool f(int n){return noexcept((void)std::exchange(n,0));}'),
-('exchange_decltype',None,exchange+'int n;using R=decltype((std::exchange(n,0),1));'),
+('exchange_decltype',None,exchange+'thread_local int n;using R=decltype((std::exchange(n,0),1));'),
+]
+
+hints['020'] = 'Use a loop'
+cases += [
+('goto_forward','020','int f(bool b){if(b)goto end; return 1; end:return 0;}'),
+('goto_backward','020','void f(int n){again: if(--n>0) goto again;}'),
+('goto_template','020','template<class T> void f(){goto end; end:return;}'),
+('goto_lambda','020','void f(){[](){goto end; end:return;}();}'),
+('goto_computed','020','void f(){void *p=&&end; goto *p; end:return;}'),
+('goto_asm','020','void f(){asm goto("" : : : : end); end:return;}'),
+('structured_flow',None,'int f(int n){while(n>0){switch(--n){case 1:continue; default:break;} if(n==2)break;} return n;}'),
+]
+
+hints['021'] = 'Keep a typed pointer'
+raw_alloc = '#include <cstdlib>\nvoid f(){auto p=std::malloc(4);'
+cases += [
+('void_local','021','void f(){void* p=nullptr;}'),
+('void_alias','021','using P=const volatile void*;struct D{P p;};'),
+('void_auto','021','void f(int* p){auto q=static_cast<const void*>(p);}'),
+('void_global','021','void* p;'),
+('void_param','021','void f(const void*);'),
+('void_array','021','void f(){void* p[2]{};}'),
+('void_template','021','template<class T>void f(T p){} void g(int* p){f(static_cast<void*>(p));}'),
+('void_capture','021','void f(int* p){[q=static_cast<void*>(p)](){}();}'),
+('void_expression',None,'using P=void*;void f(int* p){(void)static_cast<P>(p);}'),
+('void_external',None,'#include <cstring>\nvoid f(int* p){std::memset(p,0,sizeof(int));}'),
+('void_typed',None,'void f(int* p,void (*cb)(int*)){cb(p);}'),
+('void_permission','014',raw_alloc+'(void)p;}'),
+('life_void_local',None,raw_alloc+'(void)p;}'),
+('life_void_braces',None,'#include <new>\nvoid f(){void* p{::operator new(4)};(void)p;}'),
+('life_void_copy','021',raw_alloc+'auto q=p;}'),
+('life_void_capture','021',raw_alloc+'[p](){}();}'),
+('life_void_rebind','021',raw_alloc+'p=nullptr;}'),
+('life_void_static','021','#include <cstdlib>\nvoid f(){static auto p=std::malloc(4);}'),
+('life_void_other','021','void* other();void f(){auto p=other();}'),
+('life_void_typed','021','#include <memory>\nvoid f(std::allocator<int>* a){void* p=a->allocate(1);}'),
+('life_void_place','021','#include <new>\nvoid f(int* slot){void* p=::operator new(sizeof(int),slot);}'),
+]
+
+hints['022'] = 'Declare the binding const'
+cases += [
+('static_member','022','struct Counter{static int count;};'),
+('static_local','022','int next(){static int n;return ++n;}'),
+('static_file','022','namespace app{static int count;}'),
+('static_extern','022','extern int count;'),
+('static_array','022','int table[2]={};'),
+('static_pointee','022','const int* p=nullptr;'),
+('static_owner','022','#include <memory>\nstd::unique_ptr<int> owner;'),
+('static_const_owner',None,'#include <memory>\nconst auto owner=std::make_unique<int>(1);void f(){++*owner;}'),
+('static_const_ptr',None,'int* const p=nullptr;'),
+('static_const_array',None,'const int table[]={1,2};int f(){return table[0];}'),
+('static_const_member',None,'struct D{static constexpr int n=1;static const int m;};const int D::m=2;'),
+('static_tls',None,'int next(){static thread_local int n;return ++n;}'),
+('static_member_tls',None,'struct D{static thread_local int n;};thread_local int D::n;'),
+]
+
+hints.update({
+    '023':'Use static dispatch', '024':'Use a compile-time type trait',
+    '025':'Return a status', '026':'Use a scoped allocator',
+    '027':'Make mutation explicit', '028':'Pass the argument explicitly',
+    '029':'Use a typed parameter pack', '030':'Use a tagged representation',
+    '031':'Preserve cv qualifiers',
+})
+foreign = '#include "trusted/dispatch.hpp"\n'
+cases += [
+('virtual_decl','023','struct Base{virtual int read() const=0;};'),
+('virtual_destructor','023','struct Base{virtual ~Base()=default;};'),
+('virtual_inherit','023','struct B{};struct D:virtual B{};'),
+('virtual_foreign_base','023',foreign+'struct D:Foreign{};'),
+('virtual_invoke','023',foreign+'int f(Foreign* p){return p->read();}'),
+('virtual_ptr','023',foreign+'auto f(){return &Foreign::read;}'),
+('virtual_qualified',None,foreign+'int f(Foreign* p){return p->Foreign::read();}'),
+('virtual_override','023',foreign+'struct D:Foreign{int read() override;};'),
+('static_dispatch',None,'template<class T>struct B{};struct D:B<D>{int read(){return 1;}};int f(D d){return d.read();}'),
+('typeid_type','024','#include <typeinfo>\nauto f(){return typeid(int).hash_code();}'),
+('typeid_value','024','#include <typeinfo>\nauto f(int n){return typeid(n).name();}'),
+('dynamic_cast','024',foreign+'bool f(Foreign* p){return dynamic_cast<Child*>(p)!=nullptr;}'),
+('throw_direct','025','void f(){throw 1;}'),
+('rethrow','025','#include <exception>\nvoid f(std::exception_ptr p){std::rethrow_exception(p);}'),
+('try_no_move','025','void f(){try{}catch(...){}}'),
+('try_function','025','void f() try {} catch(int){}'),
+('global_new','026','#include <new>\nvoid* operator new(std::size_t);'),
+('global_delete','026','#include <new>\nvoid operator delete[](void*) noexcept;'),
+('class_storage',None,'#include <new>\nstruct A{void* operator new(std::size_t);void operator delete(void*) noexcept;};'),
+('mutable_field','027','struct D{mutable int n;};'),
+('mutable_lambda','027','int f(){return [n=0]()mutable{return ++n;}();}'),
+('default_function','028','void f(int n=42);'),
+('default_later','028','void f(int);void f(int n=1);'),
+('default_lambda','028','int f(){return [](int n=2){return n;}();}'),
+('default_ctor','028','struct A{explicit A(int n=1);};'),
+('default_template',None,'template<class T=int> T f(T n){return n;}'),
+('default_foreign',None,foreign+'int f(){return external();}'),
+('ellipsis_decl','029','void f(int,...);'),
+('ellipsis_alias','029','using Callback=int (*)(int,...);'),
+('ellipsis_call','029','#include <cstdio>\nint f(int n){return std::printf("%d",n);}'),
+('ellipsis_ctor','029',foreign+'void f(){Logger log(1,2);}'),
+('ellipsis_method','029',foreign+'int f(Logger* l){auto m=&Logger::print;return (l->*m)(1,2);}'),
+('ellipsis_indirect','029',foreign+'int f(){auto p=log_line;return p(0,1);}'),
+('union_decl','030','union Data{int i;float f;};'),
+('union_anonymous','030','struct D{union{int i;float f;};};'),
+('union_external','030',foreign+'int f(Raw* p){return p->n;}'),
+('cv_cast','031','int* f(const int* p){return const_cast<int*>(p);}'),
+('unsafe_cv','031','int* f(const int* p){return const_cast<int*>(p);}'),
+('function_value',None,'#include <functional>\nint f(std::function<int(int)> cb){return cb(1);}'),
 ]
 
 def check(case):
@@ -561,7 +666,10 @@ def check(case):
         flags += ['-pthread','-fno-exceptions','-DFLUX_FOUNDRY_NO_EXCEPTION_STRICT=1']
     if code:
         subprocess.run(flags+['-fsyntax-only'],check=True)
-    flags += ['-Werror=conversion','-fplugin='+plugin, '-fplugin-arg-lcpp-sdk='+str(root/'include'),
+    # A native error stops AST analysis. Keep intentional plugin violations
+    # isolated from Clang warnings, and apply the full policy to valid programs.
+    flags.append('-Werror=conversion' if code else warning_policy)
+    flags += ['-fplugin='+plugin, '-fplugin-arg-lcpp-sdk='+str(root/'include'),
               '-fplugin-arg-lcpp-roots='+str(file.parent)]
     if file.parent == tmp:
         flags += ['-fplugin-arg-lcpp-trusted='+str(tmp/'trusted')]
@@ -597,6 +705,10 @@ def check(case):
 with tempfile.TemporaryDirectory() as folder:
     tmp = pathlib.Path(folder)
     (tmp/'trusted').mkdir()
+    (tmp/'trusted/dispatch.hpp').write_text(
+        'struct Foreign{virtual int read();};struct Child:Foreign{};union Raw{int n;float f;};'
+        'struct Logger{Logger(int,...);int print(int,...);};'
+        'int external(int n=0);int log_line(int,...);')
     (tmp/'trusted/operators.hpp').write_text(
         'struct X{int operator&() const; int operator&&(X) const;};'
         'int operator,(X,X);int operator||(X,X);inline int internal(X a){return &a;}')
@@ -623,7 +735,7 @@ with tempfile.TemporaryDirectory() as folder:
         jobs.append((file,'019',20,False))
     for condition, expected in [('true',None),('false','009')]:
         file = tmp/('conditional_'+condition+'.cpp')
-        file.write_text('template<bool B> struct Id{explicit(B) Id(int);}; Id<'+condition+'> x(1);')
+        file.write_text('template<bool B> struct Id{explicit(B) Id(int);}; const Id<'+condition+'> x(1);')
         jobs.append((file,expected,20,False))
     for label, body in [
         ('shift','int f(int x){return x << lcpp::move(x);}'),
@@ -651,6 +763,15 @@ with tempfile.TemporaryDirectory() as folder:
     jobs += [(root/'examples/swap.cpp',None,s,True) for s in (14,20)]
     jobs += [(root/'examples/defer.cpp',None,s,True) for s in (14,20)]
     jobs += [(root/'examples/storage/lifetime.cpp',None,s,True) for s in (14,20)]
+    for label, code, source in [
+        ('erased_values',None,'#include <any>\n#include <variant>\nstd::any f(std::variant<int,float> v){return v.index();}'),
+        ('inline_member','022','struct D{inline static int n=1;};'),
+        ('constinit','022','constinit int n=1;'),
+        ('inline_const',None,'struct D{inline static constexpr int n=1;};'),
+    ]:
+        file = tmp/(label+'.cpp')
+        file.write_text(source)
+        jobs.append((file,code,20,False))
     structured = tmp/'binding.cpp'
     structured.write_text('struct A {int n;}; int f(A a){auto& [x]=a;return x;}')
     jobs.append((structured,'001',20,False))
@@ -671,7 +792,7 @@ with tempfile.TemporaryDirectory() as folder:
     (lib/'trusted.hpp').write_text('inline void read(int& x){}\n#define BUSINESS(T) T&\n')
     file = base/'main.cpp'
     obj = base/'main.o'
-    flags = [compiler,'-std=c++14','-Xclang','-add-plugin','-Xclang','lcpp',
+    flags = [compiler,warning_policy,'-std=c++14','-Xclang','-add-plugin','-Xclang','lcpp',
              '-c',str(file),'-o',str(obj)]
     sdk = '-fplugin-arg-lcpp-sdk='+str(root/'include')
     roots = '-fplugin-arg-lcpp-roots='+str(base)
@@ -697,7 +818,7 @@ with tempfile.TemporaryDirectory() as folder:
     file.write_text('#include "library/trusted.hpp"\nvoid f(BUSINESS(int) x);')
     gate([load,sdk,roots,trusted], 'LCPP001')
     file.write_text('int* f(){int x; return &x;}')
-    gate([load,sdk,roots,'-Werror=return-stack-address'], 'Wreturn-stack-address')
+    gate([load,sdk,roots], 'Wreturn-stack-address')
     (lib/'trusted.hpp').write_text('void external(int*);')
     file.write_text('#include "library/trusted.hpp"\nvoid f(int x){external(&x);}')
     for audit in (True, False):
@@ -711,17 +832,17 @@ with tempfile.TemporaryDirectory() as folder:
         ('int f(double x){return x;}', 'Wfloat-conversion'),
     ]:
         file.write_text(source)
-        gate([load,sdk,roots,'-Werror=conversion'],warning)
+        gate([load,sdk,roots],warning)
     for callback, expected in [
         ('[]() {}', 'LCPP007'),
         ('[]() noexcept {}', 'Wunused-result'),
     ]:
         file.write_text('#include <limited_cpp/defer.hpp>\nvoid f(){lcpp::defer('+callback+');}')
-        gate([load,sdk,roots,'-I'+str(root/'include'),'-Werror=unused-result'],expected)
+        gate([load,sdk,roots,'-I'+str(root/'include')],expected)
     file.write_text('void use(int,int);void f(int x){use(x++,x);}')
-    gate([load,sdk,roots,'-Werror=unsequenced'],'Wunsequenced')
+    gate([load,sdk,roots],'Wunsequenced')
     file.write_text('#include <vector>\nint f(){auto p=std::vector<int>{1}.data();return *p;}')
-    gate([load,sdk,roots,'-Werror=dangling-gsl'],'Wdangling-gsl')
+    gate([load,sdk,roots],'Wdangling-gsl')
     for std in (14,20):
         for member in ('', 'int can_deallocate_from(A) const noexcept;',
                        'bool can_deallocate_from(A) const;', 'bool can_deallocate_from(A) noexcept;'):
@@ -735,7 +856,37 @@ with tempfile.TemporaryDirectory() as folder:
     gate([load,sdk,roots], '[LCPP019]')
     file.write_text('#include "library/exchange.hpp"\nvoid f(int n){DROP(n);}')
     gate([load,sdk,roots,trusted], '[LCPP019]')
-    print('27/27 compile gate checks passed')
+    (lib/'jump.hpp').write_text('inline void internal(){goto end; end:return;}\n'
+        '#define JUMP(label) goto label\n')
+    file.write_text('#include "library/jump.hpp"\nvoid f(){internal();}')
+    gate([load,sdk,roots,trusted], None)
+    gate([load,sdk,roots], '[LCPP020]')
+    file.write_text('#include "library/jump.hpp"\nvoid f(){JUMP(end); end:return;}')
+    gate([load,sdk,roots,trusted], '[LCPP020]')
+    (lib/'state.hpp').write_text('extern int count;\n#define STATE(name) int name\n')
+    file.write_text('#include "library/state.hpp"\nint f(){return count;}')
+    gate([load,sdk,roots,trusted], None)
+    gate([load,sdk,roots], '[LCPP022]')
+    file.write_text('#include "library/state.hpp"\nSTATE(other);')
+    gate([load,sdk,roots,trusted], '[LCPP022]')
+    # Test both Clang's default diagnostics and groups enabled by the policy.
+    warning_cases = [
+        ('int* f(const int* p){return (int*)p;}', 'Wcast-qual'),
+        ('int f(){int x; return x;}', 'Wuninitialized'),
+        ('int f(bool b){int x; if(b) x=1; return x;}', 'Wsometimes-uninitialized'),
+        ('[[nodiscard]] int work(); void f(){work();}', 'Wunused-result'),
+        ('int f(int x){switch(x){case 1: ++x; case 2: return x;} return 0;}', 'Wimplicit-fallthrough'),
+        ('int f(int n){int a[n]; a[0]=0; return a[0];}', 'Wvla'),
+        ('int f(int x){if(x=1) return 1; return 0;}', 'Wparentheses'),
+        ('int f(bool b){if(b) return 1;}', 'Wreturn-type'),
+        ('int f(int x){return int(sizeof(++x))+x;}', 'Wunevaluated-expression'),
+        ('[[deprecated]] int old(); int f(){return old();}', 'Wdeprecated-declarations'),
+    ]
+    for std in (14,20):
+        for source, warning in warning_cases:
+            file.write_text(source)
+            gate([load,sdk,roots,f'-std=c++{std}'], warning)
+    print(f'Compile gate checks passed, including {2 * len(warning_cases)} warning regressions')
 
 # Check call-site instrumentation and use an isolated process for a deliberately
 # misaligned conversion. No dereference is needed to trigger the Debug check.
@@ -756,7 +907,7 @@ int main(int argc, char**) {
 ''')
     for std in (14, 20):
         exe = base/'run'
-        common = [compiler, f'-std=c++{std}', '-I'+str(root/'include'), '-fplugin='+plugin,
+        common = [compiler, warning_policy, f'-std=c++{std}', '-I'+str(root/'include'), '-fplugin='+plugin,
                   '-fplugin-arg-lcpp-sdk='+str(root/'include'), '-fplugin-arg-lcpp-roots='+str(base),
                   '-fplugin-arg-lcpp-unsafe-reinterpret='+str(allowed)]
         audit = subprocess.run(common+['-fplugin-arg-lcpp-audit-unknown',str(file),'-o',str(exe)],

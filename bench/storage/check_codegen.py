@@ -7,7 +7,7 @@ import tempfile
 import time
 
 root = Path(__file__).resolve().parents[2]
-base = ['clang++-19', '-std=c++14', '-O3', '-DNDEBUG', '-Iinclude', '-I../lease/lease',
+base = ['clang++-19', '-std=c++14', '@cmake/warnings.rsp', '-O3', '-DNDEBUG', '-Iinclude', '-I../lease/lease',
         '-S', 'examples/swap.cpp']
 plugin = ['-fplugin=build/lcpp.so', '-Xclang', '-add-plugin', '-Xclang', 'lcpp',
           f'-fplugin-arg-lcpp-sdk={root}/include', f'-fplugin-arg-lcpp-roots={root}/examples']

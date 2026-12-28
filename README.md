@@ -41,13 +41,19 @@ int main() {
 
 Checked business interfaces pass values. Use explicit indirection when you need it. Keep `std::unique_ptr` for unique ownership, use named mutations for updates, and return locals naturally for copy elision. Ordinary scalar and pointer assignments remain available.
 
-The checker rejects raw reference interfaces, reference captures, perfect forwarding, class assignment, shared ownership, and direct thread management in business code. It also diagnoses slicing, traversal of derived arrays through base pointers, and conflicting operand evaluation. Moves must be nonthrowing, must not allocate, and must not silently select a copy.
+The checker enforces these [business contracts](docs/contracts.md).
+
+- Pass values or Leases. Raw reference interfaces, reference captures, perfect forwarding, class assignment, shared ownership and direct thread management are restricted. Moves must be nonthrowing, allocation-free and genuine.
+- Keep pointers typed. Bind a raw `void*` only at an authorized allocation. The checker diagnoses slicing, traversal of derived arrays through base pointers and conflicting operand evaluation.
+- Use static dispatch, templates and typed argument packs. Business code excludes virtual methods and bases, RTTI expressions, default function arguments, C-style varargs, raw unions, `mutable`, `const_cast` and global allocation overloads. Ordinary inheritance, `std::any` and `std::function` remain available.
+- Use structured control flow and return errors as values. The plugin rejects `goto`, `throw` and `try` blocks in business code. External calls may still throw.
+- Globals, static data members and function-local statics require top-level `const`. Thread-local variables follow separate escape rules. The [metrics example](examples/metrics) keeps counters inside a trusted implementation and tests the same business operation with counting enabled and disabled.
 
 ## Build and run
 
 Use Linux, CMake 3.27+, Ninja, Python 3, and **matching Clang and LLVM 19.1.7**. The plugin builds as C++17. The primary test matrix runs business code in C++14 and C++20. The Debian 13 setup uses `clang-19`, `llvm-19-dev`, `libclang-cpp19`, and `libclang-19-dev`.
 
-Build the plugin and six standalone examples without any companion repositories.
+Build the plugin and standalone examples without any companion repositories.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-19
@@ -62,7 +68,7 @@ For Clang headers outside LLVM's include directory, pass `-DCLANG_HEADERS=/path/
 This command should report **LCPP019** in `reset`, which discards the previous string. The same call in `take` is valid because the caller receives the previous value.
 
 ```sh
-clang++-19 -std=c++14 -fsyntax-only -fplugin="$PWD/build/lcpp.so" \
+clang++-19 -std=c++14 @cmake/warnings.rsp -fsyntax-only -fplugin="$PWD/build/lcpp.so" \
   -Xclang -add-plugin -Xclang lcpp \
   -fplugin-arg-lcpp-sdk="$PWD/include" \
   -fplugin-arg-lcpp-roots="$PWD/tests" \
@@ -95,7 +101,7 @@ limited_cpp_enable(app ROOTS app AUDIT_UNKNOWN)
 - Include all business source and header directories in `ROOTS`. The main source must be inside a checked root. The plugin resolves real paths and checks macros at their expansion sites.
 - Keep `TRUSTED` for reviewed infrastructure. Headers outside the roots use ordinary C++ rules. Review directory boundaries alongside the code.
 - `AUDIT_UNKNOWN` adds nonblocking remarks for unmodeled calls receiving tracked local borrows. It is optional.
-- The [CMake helper](cmake/LimitedCpp.cmake) enables the plugin and promotes `conversion`, `dangling-gsl`, `unsequenced`, and `return-stack-address` warnings to errors. Updating the plugin triggers recompilation.
+- The [CMake helper](cmake/LimitedCpp.cmake) applies [the warning policy](cmake/warnings.rsp) to C++ sources of the selected target. All enabled warnings are errors. The policy explicitly enables checks for uninitialized reads, unused marked results, implicit fallthrough, variable-length arrays, suspicious parentheses, missing returns, conversions, dropped pointer qualifiers, and lifetime or sequencing mistakes. Updating the plugin triggers recompilation.
 
 ### Keep low-level operations explicit
 

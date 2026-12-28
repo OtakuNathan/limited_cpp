@@ -12,11 +12,11 @@ function(limited_cpp_enable target)
   target_sources(${target} PRIVATE "${stamp}")
   target_compile_options(${target} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-include${stamp}>")
   set(opts "-fplugin=$<TARGET_FILE:lcpp_plugin>" "-fplugin-arg-lcpp-sdk=${sdk}")
-  target_compile_options(${target} PRIVATE
-    "$<$<COMPILE_LANGUAGE:CXX>:-Werror=return-stack-address>"
-    "$<$<COMPILE_LANGUAGE:CXX>:-Werror=unsequenced>"
-    "$<$<COMPILE_LANGUAGE:CXX>:-Werror=dangling-gsl>"
-    "$<$<COMPILE_LANGUAGE:CXX>:-Werror=conversion>")
+  # Expand the shared Clang response file so flag changes rebuild checked targets.
+  set(warning_file "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/warnings.rsp")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${warning_file}")
+  file(STRINGS "${warning_file}" warnings)
+  list(APPEND opts ${warnings})
   if(ARG_AUDIT_UNKNOWN)
     list(APPEND opts "-fplugin-arg-lcpp-audit-unknown")
   endif()

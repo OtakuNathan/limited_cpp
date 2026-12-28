@@ -13,7 +13,7 @@ for mode in split lto; do
     for i in 1 2 3; do
         "${cc[@]}" -DLCPP_SEPARATE_VALUE -DSTAGE="$i" -c chain.cpp -o "$out/base-$i.o"
         if [[ $i != 3 ]]; then
-            "${cc[@]}" -fplugin="$plugin" -Xclang -add-plugin -Xclang lcpp \
+            "${cc[@]}" @../cmake/warnings.rsp -fplugin="$plugin" -Xclang -add-plugin -Xclang lcpp \
               -fplugin-arg-lcpp-sdk="$PWD/../include" -fplugin-arg-lcpp-roots="$PWD/business" \
               -DSTAGE="$i" -c business/value.cpp -o "$out/value-$i.o"
         fi

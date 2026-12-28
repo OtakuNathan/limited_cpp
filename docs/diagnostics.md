@@ -25,6 +25,18 @@ Read the failing operation and the evidence notes together. Establish what must 
 | `LCPP017` | Unchecked or unauthorized reinterpretation | Use a direct `lcpp::unsafe_reinterpret_cast<T*>(p)` inside a module with `UNSAFE_REINTERPRET`. Check alignment, lifetime and permitted access. |
 | `LCPP018` | Missing or invalid allocator compatibility query | Implement `bool can_deallocate_from(Source) const noexcept` on the destination. Keep the source allocator if compatibility is unknown. |
 | `LCPP019` | Discarded the previous value from `std::exchange` | Use the previous value. For replacement alone, initialize a new binding, use a named update, or assign a scalar directly. |
+| `LCPP020` | Direct, computed, or assembly `goto` in business code | Use a loop, `break`, `continue`, or an early return. Use RAII or `lcpp::defer` for cleanup. |
+| `LCPP021` | Stored, captured or reassigned a `void*` outside the allocation exception | Keep a typed pointer or Lease. Bind raw storage only at an authorized allocation. Class deallocation functions retain their required first parameter. |
+| `LCPP022` | Mutable binding with static storage duration | Use top-level `const` or `constexpr`. Keep mutable state in a local Owner and pass a Lease. |
+| `LCPP023` | Virtual methods, virtual dispatch, virtual bases or polymorphic bases | Use templates, a typed callback or composition. |
+| `LCPP024` | `typeid` or `dynamic_cast` | Use type traits or an explicit tag with a checked alternative. |
+| `LCPP025` | Explicit exception handling or propagation | Return a status or result value. Use RAII or `lcpp::defer` for cleanup. |
+| `LCPP026` | Global allocation or deallocation overload | Use a scoped allocator or a class-specific allocation function. |
+| `LCPP027` | `mutable` field or lambda | Use an explicit mutation on a non-const object or pass a writable Lease. |
+| `LCPP028` | Default function argument in a business declaration | Pass every argument explicitly or supply a named overload. Template defaults are allowed. |
+| `LCPP029` | C-style variadic declaration, function type or call | Use a typed parameter pack or type-checked formatting. |
+| `LCPP030` | Raw union definition or unchecked member access | Use a tagged representation such as `std::variant` or a typed storage slot. |
+| `LCPP031` | Explicit `const_cast` | Preserve qualifiers. Obtain mutable access from the Owner. |
 | `-Werror=dangling-gsl` | Borrow from a temporary owner | Bind the owner to a local before borrowing. |
 | LCPP101 | A binding or alias was used after transfer | Save independent input before transfer or use the destination. |
 | LCPP102 | Some paths can reach a consumed binding | End those paths early or move the use into the live branch. |
@@ -37,6 +49,21 @@ Read the failing operation and the evidence notes together. Establish what must 
 | LCPP108 | A Lease exposed protected storage or a temporary write guard | Read an independent field or pass the Lease itself. |
 | LCPP109 | A storage borrow crossed a possible invalidation | Follow the acquisition and change notes. Check existence, then borrow again. |
 | LCPP-AUDIT | Optional external-call review | Verify retention and lifetime in the external contract. |
+
+## Clang warnings
+
+The [shared flags](../cmake/warnings.rsp) promote all enabled warnings to errors on checked C++ targets. Clang may report a more specific subgroup, such as `-Wvla-cxx-extension`.
+
+| Warning | Repair |
+| --- | --- |
+| `-Wuninitialized`, `-Wsometimes-uninitialized` | Initialize the value on every path before reading it. |
+| `-Wunused-result` | Handle a marked result. Keep a deferred cleanup guard alive for its intended scope. |
+| `-Wimplicit-fallthrough` | End the case explicitly or mark deliberate fallthrough with `[[fallthrough]];` in C++17 and later. |
+| `-Wcast-qual` | Keep the pointee qualifiers or obtain mutable access from the Owner. |
+| `-Wvla` | Use a compile-time bound or a container for a runtime size. |
+| `-Wparentheses` | Separate assignment from the condition or make the intended grouping explicit. |
+| `-Wreturn-type` | Return the required value on every reachable path. |
+| `-Wreturn-stack-address` | Return an independent value or transfer the owner. |
 
 ## Repair examples
 

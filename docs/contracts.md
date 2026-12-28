@@ -21,6 +21,39 @@ At each call, identify the value being passed, the storage it depends on, and th
 
 Use by-value business signatures, explicit value captures and named operations. Built-in assignments to live scalar and pointer bindings are legal. Class assignment, raw reference interfaces, forwarding, shared ownership and direct synchronization are restricted. Copy and move constructors may use the first source reference. Deleted assignment signatures are allowed. A cv-qualified rvalue constructor must be deleted if declared. The plugin never injects declarations or changes overload resolution.
 
+## Typed pointer bindings
+
+LCPP021 checks the resolved type of variables, parameters, fields, array elements and lambda captures, including aliases, `auto` and cv-qualified forms of `void*`. Keep a `T*` when you know the element type. Use a Lease when the interface needs to express access permission.
+
+An automatic local may bind the direct `void*` result of an allocation recognized by the lifetime checker, such as `std::malloc`, allocating `::operator new` or `lcpp::allocate` with a raw allocator. The call still requires ALLOCATE. Do not copy the binding into another `void*`, capture it or reassign it. A typed allocation must retain its pointer type.
+
+Class-specific deallocation functions may declare the first `void*` parameter required by C++. Type aliases alone and transient conversions for placement new or external calls remain legal. This rule checks bindings and direct assignments. It does not prove how long raw storage lives or track writes through external calls.
+
+## Dispatch and explicit inputs
+
+Business classes can use ordinary inheritance and CRTP. LCPP023 rejects virtual methods
+(including overrides and virtual destructors), virtual bases and inheritance from
+polymorphic types. It checks direct virtual calls and taking a virtual method address
+even when the declaration lives in a trusted header. An explicitly qualified call
+such as `p->Base::read()` selects its implementation statically.
+
+LCPP024 rejects `typeid` and `dynamic_cast`, including uses that Clang could resolve
+at compile time. Type traits, typed callbacks, `std::function` and `std::any` remain
+available. The plugin checks business ASTs and leaves library internals alone.
+
+LCPP028 rejects default function arguments declared in business code, including
+constructors and lambdas. Template defaults and calls using defaults supplied by
+external APIs remain valid. LCPP029 rejects C-style variadic declarations, function
+types and calls, including `printf` and calls through variadic function pointers.
+A typed pack such as `template<class... T> void send(T... values)` remains valid.
+
+## State and representation
+
+- LCPP026 rejects declarations of global `operator new`, `operator delete` and their array forms. Class-specific overloads remain subject to the usual lifetime permissions.
+- LCPP027 rejects `mutable` fields and lambdas. Pass the state explicitly when a callback needs to update it.
+- LCPP030 rejects business union definitions and direct access to raw union members, including those from external headers. Use a tagged alternative or a typed slot. The checker does not infer the active member.
+- LCPP031 rejects `const_cast` even in a module granted UNSAFE_REINTERPRET. The shared warning policy adds `-Wcast-qual` for C-style casts that discard qualifiers.
+
 ## Operators with built-in semantics
 
 Business code may neither declare nor directly call overloads of comma, logical AND, logical OR or unary address-of. LCPP010 checks the selected overload even for explicit calls into trusted headers. Trusted implementations may use these overloads internally.
@@ -62,7 +95,7 @@ void lookup(int raw) {
 }
 ```
 
-CMake promotes Clang's `-Wconversion` group to errors. Match units, signedness and ranges before arithmetic. Check representability before a narrowing cast. Widening conversions may still be implicit. For direct Clang commands, supply `-Werror=conversion` yourself. The integration tests use `-isystem` for FF headers only. For CMake clients use `target_include_directories(app SYSTEM PRIVATE path/to/flux_foundry)` for that dependency. Keep business headers on normal include paths.
+CMake promotes Clang's `-Wconversion` group to errors. Match units, signedness and ranges before arithmetic. Check representability before a narrowing cast. Widening conversions may still be implicit. For direct Clang commands from the repository root, use `@cmake/warnings.rsp` to match the CMake policy. The integration tests use `-isystem` for FF headers only. For CMake clients use `target_include_directories(app SYSTEM PRIVATE path/to/flux_foundry)` for that dependency. Keep business headers on normal include paths.
 
 ## Transfer and exchange
 
@@ -88,9 +121,18 @@ Use `std::exchange` when you need the previous value. For example, `return std::
 
 LCPP019 rejects directly discarded results, including explicit casts to void, discarded conditional arms, and discarded operands of the built-in comma operator. It applies to scalars and objects. The checker identifies the standard declaration, including through a using declaration. A dependent call whose overload depends on argument-dependent lookup is checked when instantiated. This is a check at the call site. It does not track the later use of a saved result or resolve calls through arbitrary function pointers.
 
+## Structured control flow
+
+LCPP025 rejects explicit throws, try blocks (including function try blocks), and direct
+calls to `std::rethrow_exception` or `std::throw_with_nested`. Return errors as values
+and use scope-bound cleanup. This rule does not prove that external calls never throw.
+The checker does not impose target-wide RTTI or exception compiler flags.
+
+LCPP020 rejects direct `goto`, computed `goto *target`, and `asm goto` in business code, including jumps introduced by macro expansion. Use loops for retries, `break` or `continue` for local exits, and early returns for failed checks. Use RAII or `lcpp::defer` for cleanup shared by several exits. Ordinary `switch` statements remain available.
+
 ## Evaluation order
 
-CMake enables `-Werror=unsequenced`. LCPP105 also checks conflicts between operands
+CMake treats `-Wunsequenced` as an error. LCPP105 also checks conflicts between operands
 whose order the language leaves open, including function arguments in C++17 and later.
 It compares reads with assignments, increments, decrements, consumption, SDK exchanges
 and known storage changes. Two modifications of the same binding also conflict.
@@ -305,10 +347,39 @@ captures. Cancel directly on the named guard before consuming a dependency or in
 borrowed storage. Cancellation does not permit a captured local address to escape.
 The analysis cannot see through arbitrary wrappers, indirect cancellation or opaque callbacks.
 
+## Observing calls
+
+The [metrics example](../examples/metrics) exposes a single `void count_process() noexcept`
+operation to business code. The trusted runner owns the TLS counter. Each worker
+publishes a separate sample before exit. The runner reads those samples after joining
+the workers. The checked target has no counter getter and no special annotation.
+With counting disabled the hook is an inline empty function. Both builds check the
+same business results. Use this pattern for instrumentation that must not drive
+business decisions. The plugin does not automatically inject probes.
+
 ## Access to persistent state
 
-LCPP013 checks escapes from mutable globals, function statics and thread-local storage.
-Local use is allowed. Return an independent snapshot or a Lease by value.
+LCPP022 requires top-level `const` on business variables with static storage duration.
+This covers namespace variables (including `extern` declarations), static data members
+and function-local statics. `constexpr` qualifies. `constinit` alone still permits writes.
+Mutable `thread_local` bindings remain available under the TLS escape rules.
+
+```cpp
+struct Settings {
+    static constexpr int workers = 4;  // OK
+    static int current;                // LCPP022
+};
+int* const fixed = nullptr;            // OK
+const int* replaceable = nullptr;      // LCPP022
+```
+
+This check is shallow. A `const std::unique_ptr<Data>` keeps the owner fixed and
+still permits writes to `Data`. Concurrent access to the payload needs its own
+synchronization. For shared mutable state, keep an Owner in the execution context
+and pass a Lease explicitly.
+
+LCPP013 separately checks escapes from persistent storage, including mutable state
+declared in trusted code and thread-local storage. Return an independent snapshot or a Lease by value.
 Bare reference signatures remain subject to LCPP001.
 
 ```cpp
@@ -353,4 +424,6 @@ Independent copies include scalar data, recursively independent trivially copyab
 
 Unknown external calls are permitted. Enable `limited_cpp_enable(app ROOTS app AUDIT_UNKNOWN)` or `-fplugin-arg-lcpp-audit-unknown` for nonblocking remarks on unmodeled calls receiving tracked local borrows. Check whether the function retains the address. Mark known escaping interfaces only after reviewing the implementation.
 
-CMake promotes `-Wreturn-stack-address` to an error. A native Clang error can stop plugin analysis for that translation unit. Repair it and rebuild to see remaining checks.
+The [warning policy](../cmake/warnings.rsp) uses `-Werror` for every enabled warning, including warnings enabled by the host project. It applies to the entire checked C++ translation unit. The plugin's `ROOTS` and `TRUSTED` paths only control plugin diagnostics. `LCPP-AUDIT` remarks remain informational.
+
+Clang must diagnose a construct for this policy to reject it. For example, `-Wunused-result` catches discarded `[[nodiscard]]` results, but cannot prove every error was handled. A native Clang error can stop plugin analysis for that translation unit. Repair it and rebuild to see remaining checks.

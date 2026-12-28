@@ -69,6 +69,21 @@ bool Check::report(SourceLocation loc, llvm::StringRef code, std::string message
           .Case("LCPP017", "Use lcpp::unsafe_reinterpret_cast directly in a module granted "
                            "UNSAFE_REINTERPRET. Keep the owner and the original allocation base.")
           .Case("LCPP019", "Use the previous value or replace the call with a named state change.")
+          .Case("LCPP020", "Use a loop, break, continue or an early return. For cleanup, use RAII or "
+                           "lcpp::defer.")
+          .Case("LCPP021", "Keep a typed pointer or Lease. Only a local variable may hold the direct "
+                           "result of an authorized allocation as void *.")
+          .Case("LCPP022", "Declare the binding const or constexpr. For mutable state, keep a local "
+                           "Owner and pass a Lease explicitly.")
+          .Case("LCPP023", "Use static dispatch with templates, composition or a typed callback.")
+          .Case("LCPP024", "Use a compile-time type trait or an explicit tag and a checked alternative.")
+          .Case("LCPP025", "Return a status or result value. Use RAII or lcpp::defer for cleanup.")
+          .Case("LCPP026", "Use a scoped allocator or a class-specific allocation function.")
+          .Case("LCPP027", "Make mutation explicit through a non-const operation or a writable Lease.")
+          .Case("LCPP028", "Pass the argument explicitly or provide an overload with a clear default.")
+          .Case("LCPP029", "Use a typed parameter pack or a type-checked formatting interface.")
+          .Case("LCPP030", "Use a tagged representation such as std::variant or a typed storage slot.")
+          .Case("LCPP031", "Preserve cv qualifiers. Request mutable access from the Owner.")
           .Case("LCPP101", "Save independent data before transfer. A consumed binding cannot be reused.")
           .Case("LCPP102", "Return from the consuming path or limit this use to a live path.")
           .Case("LCPP103", "Create a fresh binding or use a reusable storage slot.")
@@ -434,6 +449,44 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
     return {};
   }
 
+  // Check stored bindings, leaving transient ABI conversions and placement new alone.
+  static bool storesVoidPointer(QualType t) {
+    t = t.getNonReferenceType().getCanonicalType();
+    while (auto *array = dyn_cast<ArrayType>(t))
+      t = array->getElementType();
+    return t->isVoidPointerType();
+  }
+
+  static bool deallocation(const FunctionDecl *f) {
+    auto op = f->getOverloadedOperator();
+    return op == OO_Delete || op == OO_Array_Delete;
+  }
+
+  void checkBinding(const ValueDecl *d) {
+    auto loc = d->getLocation();
+    if (!ck.business(loc) || !storesVoidPointer(d->getType()))
+      return;
+    // C++ fixes the first parameter of a class deallocation function to void*.
+    if (auto *param = dyn_cast<ParmVarDecl>(d))
+      if (auto *m = dyn_cast<CXXMethodDecl>(param->getDeclContext());
+          m && deallocation(m) && m->getParamDecl(0) == param)
+        return;
+    auto *v = dyn_cast<VarDecl>(d);
+    if (v && v->isLocalVarDecl() && v->hasLocalStorage() && !v->isInitCapture() &&
+        v->getType()->isVoidPointerType() && v->hasInit()) {
+      const Expr *init = v->getInit()->IgnoreParenImpCasts();
+      if (auto *list = dyn_cast<InitListExpr>(init); list && list->getNumInits() == 1)
+        init = list->getInit(0)->IgnoreParenImpCasts();
+      // checkLifetimeCall independently enforces ALLOCATE at this call site.
+      if (auto *call = dyn_cast<CallExpr>(init); call && call->getType()->isVoidPointerType()) {
+        auto *f = call->getDirectCallee();
+        if (lifetimeOp(f) == "allocate" && !f->isReservedGlobalPlacementOperator())
+          return;
+      }
+    }
+    ck.report(loc, "LCPP021", "void * binding outside a direct allocation");
+  }
+
   // Also cover global initializers and temporary owners without a CFG binding.
   void checkDirectAdoption(const Expr *e) {
     auto *p = adoptedPointer(e);
@@ -580,13 +633,28 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
     if (!f || !ck.business(f->getLocation()) || !analyzed.insert(f).second)
       return;
     checkOperator(f, f->getLocation(), false);
+    if (!f->isImplicit()) {
+      if (auto *m = dyn_cast<CXXMethodDecl>(f)) {
+        if (m->isVirtual())
+          ck.report(m->getLocation(), "LCPP023", "virtual methods are forbidden in business code");
+      } else if (deallocation(f) || f->getOverloadedOperator() == OO_New ||
+                 f->getOverloadedOperator() == OO_Array_New) {
+        ck.report(f->getLocation(), "LCPP026", "global allocation overload affects the entire program");
+      }
+      if (f->isVariadic())
+        ck.report(f->getEllipsisLoc(), "LCPP029", "C-style variadic function declaration");
+    }
     bool deleted = f->isDeletedAsWritten();
     if (assignment(f) && !deleted)
       ck.report(f->getLocation(), "LCPP005",
                 "object assignment is forbidden; delete operator= or use a named operation");
     type(f->getLocation(), f->getReturnType(), assignment(f) && deleted);
-    for (auto *p : f->parameters())
+    for (auto *p : f->parameters()) {
+      if (p->hasDefaultArg() && !p->hasInheritedDefaultArg())
+        ck.report(p->getLocation(), "LCPP028", "default function argument hides an input");
+      checkBinding(p);
       type(p->getLocation(), p->getType(), special(p));
+    }
     // Only the first declaration can carry explicit. For explicit(expr),
     // defer the check until Clang has evaluated the condition.
     if (!f->isImplicit() && !f->isDeleted() && f->isFirstDecl()) {
@@ -643,6 +711,11 @@ public:
   explicit Visitor(Check &c) : ck(c) {}
   bool shouldVisitTemplateInstantiations() const { return true; }
   bool dataTraverseStmtPre(Stmt *s) {
+    if (isa<GotoStmt, IndirectGotoStmt>(s) ||
+        (isa<GCCAsmStmt>(s) && cast<GCCAsmStmt>(s)->isAsmGoto())) {
+      if (ck.business(s->getBeginLoc()))
+        ck.report(s->getBeginLoc(), "LCPP020", "goto is forbidden in business code");
+    }
     path.push_back(s);
     return true;
   }
@@ -662,12 +735,57 @@ public:
       return true;
     return RecursiveASTVisitor<Visitor>::TraverseDecl(d);
   }
+  bool VisitCXXRecordDecl(CXXRecordDecl *r) {
+    if (r->isImplicit() || !r->isThisDeclarationADefinition() || !ck.business(r->getLocation()))
+      return true;
+    if (r->isUnion())
+      ck.report(r->getLocation(), "LCPP030", "raw union has no checked active member");
+    for (auto &base : r->bases()) {
+      auto *parent = base.getType()->getAsCXXRecordDecl();
+      if (base.isVirtual() || (parent && parent->hasDefinition() && parent->isPolymorphic()))
+        ck.report(base.getBeginLoc(), "LCPP023", "virtual or polymorphic base in business code");
+    }
+    return true;
+  }
+  bool VisitMemberExpr(MemberExpr *e) {
+    auto *field = dyn_cast<FieldDecl>(e->getMemberDecl());
+    if (field && field->getParent()->isUnion() && ck.business(e->getMemberLoc()))
+      ck.report(e->getMemberLoc(), "LCPP030", "unchecked union member access");
+    return true;
+  }
+  bool VisitFunctionProtoTypeLoc(FunctionProtoTypeLoc loc) {
+    if (loc.getTypePtr()->isVariadic()) {
+      auto ellipsis = loc.getTypePtr()->getEllipsisLoc();
+      if (ck.business(ellipsis))
+        ck.report(ellipsis, "LCPP029", "C-style variadic function type");
+    }
+    return true;
+  }
+  bool VisitCXXTypeidExpr(CXXTypeidExpr *e) {
+    if (ck.business(e->getBeginLoc()))
+      ck.report(e->getBeginLoc(), "LCPP024", "typeid is forbidden in business code");
+    return true;
+  }
+  bool VisitCXXTryStmt(CXXTryStmt *s) {
+    if (ck.business(s->getTryLoc()))
+      ck.report(s->getTryLoc(), "LCPP025", "exception handlers are forbidden in business code");
+    return true;
+  }
+  bool VisitCXXThrowExpr(CXXThrowExpr *e) {
+    if (ck.business(e->getThrowLoc()))
+      ck.report(e->getThrowLoc(), "LCPP025", "throw is forbidden in business code");
+    return true;
+  }
   bool VisitFunctionDecl(FunctionDecl *f) {
     function(f);
     return true;
   }
   bool VisitVarDecl(VarDecl *v) {
     if (!v->isImplicit() && !isa<ParmVarDecl>(v)) {
+      if (v->getStorageDuration() == SD_Static && !v->getType().isConstQualified() &&
+          ck.business(v->getLocation()))
+        ck.report(v->getLocation(), "LCPP022", "static storage requires a const binding");
+      checkBinding(v);
       type(v->getLocation(), v->getType());
       if (ck.business(v->getLocation()) && isLeaseTemplate(v->getType(), "lease::access::write_arrow"))
         ck.report(v->getLocation(), "LCPP108",
@@ -678,11 +796,15 @@ public:
     return true;
   }
   bool VisitParmVarDecl(ParmVarDecl *p) {
+    checkBinding(p);
     type(p->getLocation(), p->getType(), special(p));
     return true;
   }
   bool VisitFieldDecl(FieldDecl *d) {
     if (!d->isImplicit()) {
+      if (d->isMutable() && ck.business(d->getLocation()))
+        ck.report(d->getLocation(), "LCPP027", "mutable field hides mutation through a const object");
+      checkBinding(d);
       type(d->getLocation(), d->getType());
       if (ck.business(d->getLocation()) && isLeaseTemplate(d->getType(), "lease::access::write_arrow"))
         ck.report(d->getLocation(), "LCPP108",
@@ -697,9 +819,14 @@ public:
   bool VisitLambdaExpr(LambdaExpr *e) {
     if (!ck.business(e->getBeginLoc()))
       return true;
+    if (e->isMutable())
+      ck.report(e->getBeginLoc(), "LCPP027", "mutable lambda hides state changes in its captures");
     bool ref = e->getCaptureDefault() == LCD_ByRef;
-    for (auto &c : e->captures())
+    for (auto &c : e->captures()) {
       ref |= c.getCaptureKind() == LCK_ByRef;
+      if (c.capturesVariable() && storesVoidPointer(c.getCapturedVar()->getType()))
+        ck.report(c.getLocation(), "LCPP021", "cannot capture a void * binding");
+    }
     if (ref)
       ck.report(e->getBeginLoc(), "LCPP003", "capture by value, not by reference");
     auto *call = e->getCallOperator();
@@ -735,6 +862,12 @@ public:
     if (e->getCastKind() == CK_ArrayToPointerDecay && !indexedArrays.count(e) &&
         ck.business(e->getExprLoc()) && viaLeaseAccess(e->getSubExpr()))
       ck.report(e->getExprLoc(), "LCPP108", "cannot extract a lease array as a raw pointer");
+    return true;
+  }
+  bool VisitBinaryOperator(BinaryOperator *op) {
+    if (op->isAssignmentOp() && op->getLHS()->getType()->isVoidPointerType() &&
+        ck.business(op->getOperatorLoc()))
+      ck.report(op->getOperatorLoc(), "LCPP021", "cannot reassign a void * binding");
     return true;
   }
   bool VisitUnaryOperator(UnaryOperator *u) {
@@ -791,6 +924,10 @@ public:
     if (!ck.business(e->getExprLoc()))
       return true;
     auto kind = e->getCastKind();
+    if (isa<CXXDynamicCastExpr>(e))
+      ck.report(e->getExprLoc(), "LCPP024", "dynamic_cast is forbidden in business code");
+    if (isa<CXXConstCastExpr>(e))
+      ck.report(e->getExprLoc(), "LCPP031", "const_cast bypasses access qualifiers");
     bool oldStyle = isa<CStyleCastExpr, CXXFunctionalCastExpr>(e) &&
                     (kind == CK_BitCast || kind == CK_LValueBitCast || kind == CK_IntegralToPointer ||
                      kind == CK_PointerToIntegral);
@@ -828,6 +965,8 @@ public:
     if (!ck.business(l))
       return true;
     auto *c = e->getConstructor();
+    if (c->isVariadic())
+      ck.report(l, "LCPP029", "C-style variadic constructor call");
     checkDirectAdoption(e);
     if (standardType(c->getParent()) == "default_delete")
       manualCleanup(l);
@@ -856,6 +995,8 @@ public:
     if (forbidden(e->getType()))
       ck.report(l, "LCPP002", "forbidden ownership or synchronization value");
     auto *f = dyn_cast<FunctionDecl>(e->getDecl());
+    if (auto *m = dyn_cast_or_null<CXXMethodDecl>(f); m && m->isVirtual())
+      ck.report(l, "LCPP023", "pointer to a virtual method hides dispatch");
     if (rangesDestroy(e->getDecl()) || (defaultDelete(f) && !directPrimitives.count(e)))
       manualCleanup(l);
     if (f && !directPrimitives.count(e) && (!lifetimeOp(f).empty() || name(f) == "realloc"))
@@ -886,6 +1027,22 @@ public:
     if (!ck.business(l))
       return true;
     auto *f = e->getDirectCallee();
+    if (auto *m = dyn_cast_or_null<CXXMethodDecl>(f); m && m->isVirtual()) {
+      auto *member = dyn_cast<MemberExpr>(e->getCallee()->IgnoreParenImpCasts());
+      if (!member || member->performsVirtualDispatch(ck.ctx.getLangOpts()))
+        ck.report(l, "LCPP023", "virtual call in business code");
+    }
+    if (f && f->getIdentifier() && stdName(f) &&
+        (f->getName() == "rethrow_exception" || f->getName() == "throw_with_nested"))
+      ck.report(l, "LCPP025", "explicit exception propagation in business code");
+    auto callee = e->getCallee()->getType();
+    if (!f && callee->isSpecificBuiltinType(BuiltinType::BoundMember))
+      callee = Expr::findBoundMemberType(e->getCallee());
+    if (callee->isPointerType())
+      callee = callee->getPointeeType();
+    auto *proto = callee->getAs<FunctionProtoType>();
+    if ((f && f->isVariadic()) || (proto && proto->isVariadic()))
+      ck.report(l, "LCPP029", "C-style variadic call loses argument types");
     if (standardExchange(e, f) && discardedExchange())
       ck.report(l, "LCPP019", "discarded result of std::exchange hides a replacement");
     if (f && f->getIdentifier() && f->getName() == "unsafe_reinterpret_cast" &&
