@@ -1,89 +1,167 @@
-# Limited C++ v0.3
+# Limited C++
 
-**Less is more. 万物皆值，权限亦然。**
+**Everything is a value, including permission to access an object.**
 
-一个在 Clang 19 编译期间检查业务代码的 C++ 方言原型。插件只读取 AST 和函数内 CFG，错误由 Clang 直接报告。合法程序沿用标准 C++ 的 ABI、析构和优化流程。
+Limited C++ is a Clang 19 frontend plugin and a small header-only SDK for C++ business code. It checks how values move, which bindings remain usable, and where borrowed addresses can escape. You keep ordinary C++ types, templates, algorithms, RAII, and the platform ABI.
+
+The goal is to make a call site answer three questions. Who owns the object? What may the callee do with it? What can the caller still use?
 
 ```cpp
 #include <limited_cpp/move.hpp>
 #include <memory>
 
-int read(std::unique_ptr<int> p) { return *p; }
+int read(std::unique_ptr<int> owner) { return *owner; }
 
 int main() {
-    auto p = std::make_unique<int>(42);
-    int answer = read(lcpp::move(p));
-    // 再访问 p 或给它赋值都会报错。
+    auto x = std::make_unique<int>(42);
+    int answer = read(lcpp::move(x));
+    // Uncomment the next line to see LCPP101.
+    // return *x;
     return answer != 42;
 }
 ```
 
-## v0.3 Local reasoning
+`lcpp::move(x)` permanently consumes the binding. Even assigning a fresh owner to `x` is an error. Give the new owner a new name, or use a reusable slot when the *storage* needs to survive successive values. Normal C++ destruction still runs.
 
-Use `<limited_cpp/swap.hpp>` and `lcpp::swap(a, b)` on complete live local values. An exchange moves the values and the dependencies they carry. Borrow internal storage again after structural changes. See [checked exchange](examples/swap.cpp), [contracts](docs/contracts.md) and [diagnostic repairs](docs/diagnostics.md).
+**v0.3 · Experimental · Linux · Clang/LLVM 19.1.7 · MIT**
 
-For [scope cleanup](examples/defer.cpp), include `<limited_cpp/defer.hpp>`. Bind
-`auto guard = lcpp::defer([p]() noexcept { release(p); });` to allow cancellation,
-or use `LCPP_DEFER([p]() noexcept { release(p); });` for unconditional cleanup.
+[Build](#build-and-run) · [CMake integration](#check-your-own-target) · [Contracts](docs/contracts.md) · [Diagnostics](docs/diagnostics.md) · [Agent guide](.agents/skills/limited-cpp/SKILL.md) · [Benchmarks](bench/README.md)
 
+## Read the call site
 
-[存储示例](examples/storage/lifetime.cpp) 使用 `<limited_cpp/storage.hpp>`。分配、构造、析构、归还存储分别授权。`destroy_at` 只结束对象生命周期，`deallocate` 只归还已清理的存储。手动析构和释放只允许使用 SDK 入口。保留 RAII，禁止将已知借用交给 `unique_ptr` 接管。参见[权限配置](docs/contracts.md#storage-and-object-lifetime)。
+| Expression | Contract |
+| --- | --- |
+| `f(x)` | A by-value parameter copies a copyable lvalue. The caller keeps `x`. |
+| `f(lcpp::move(x))` | Hand off a whole mutable local or value parameter. All later uses of that binding are invalid. |
+| `f(p)` | Copy a pointer. The target still needs a live owner. |
+| `f(rw.borrow_ro())` | Pass read permission. Wait for outstanding readers to finish before writing through `rw`. |
+| `f(lcpp::move(rw))` | Transfer the writer. The owner still controls the target's lifetime. |
+| `lcpp::swap(a, b)` | Exchange two live values and their dependencies. Swapping pointers or Leases exchanges the handles. |
+| `return std::exchange(slot, next)` | Extract the previous value. Use a named mutation when you only need to update the slot. |
 
-[指针转换示例](examples/interop/inspect.cpp) 使用 `lcpp::unsafe_reinterpret_cast`。CMake 用 `UNSAFE_REINTERPRET` 按目录授权。Debug 记录转换位置、类型和地址，目标地址未对齐时终止。定义 `NDEBUG` 后移除运行时插桩。参见[权限与来源审计](docs/contracts.md#checked-reinterpretation)。
+Checked business interfaces pass values. Use explicit indirection when you need it. Keep `std::unique_ptr` for unique ownership, use named mutations for updates, and return locals naturally for copy elision. Ordinary scalar and pointer assignments remain available.
 
-CMake adds `-Werror=dangling-gsl`, `-Werror=conversion`, `-Werror=unsequenced` and `-Werror=return-stack-address` to checked C++ targets. Add `AUDIT_UNKNOWN` to `limited_cpp_enable` for optional external-call remarks. The [storage experiment](bench/storage/README.md) is separate from the SDK.
+The checker rejects raw reference interfaces, reference captures, perfect forwarding, class assignment, shared ownership, and direct thread management in business code. It also diagnoses slicing, traversal of derived arrays through base pointers, and conflicting operand evaluation. Moves must be nonthrowing, must not allocate, and must not silently select a copy.
 
-## 在本机运行
+## Build and run
 
-Linux、Clang 和 LLVM 19.1.7、CMake 3.27+、Ninja、Python 3。已测试 Debian 13 的 clang-19、llvm-19-dev、libclang-cpp19 和 libclang-19-dev。完整验收需要相邻的 `../lease`、`../flux_foundry` 源码。插件和基础样例不依赖这两个仓库。
+Use Linux, CMake 3.27+, Ninja, Python 3, and **matching Clang and LLVM 19.1.7**. The plugin builds as C++17. The primary test matrix runs business code in C++14 and C++20. The Debian 13 setup uses `clang-19`, `llvm-19-dev`, `libclang-cpp19`, and `libclang-19-dev`.
 
-```sh
-./verify.sh
-./tests/verify_modes.sh
-./build/example14
-./build/example20
-```
-
-如果缺少 Clang C++ 开发头文件，脚本用 apt 下载与 clang-19 同版本的 libclang-19-dev，解压到构建目录的 sdk 子目录，不安装系统包。已有开发头文件也可以直接构建。
+Build the plugin and six standalone examples without any companion repositories.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_CXX_COMPILER=clang++-19
 cmake --build build
-ctest --test-dir build -V
+ctest --test-dir build -E '^rules$' --output-on-failure
 ```
 
-非系统路径可用 `-DCLANG_HEADERS=/path/to/include` 指定包含 clang/Frontend 的目录。插件本身用 C++17，业务样例和诊断测试覆盖 C++14、C++20。Python 只参与验收。仓库保留 v0.1 的 Python launcher、验收用例和 dynamic_array.h。
+For Clang headers outside LLVM's include directory, pass `-DCLANG_HEADERS=/path/to/include` to CMake. That directory must contain `clang/Frontend`.
 
-## 接入业务目标
+### See a diagnostic
 
-在使用同版本 Clang 的 CMake 工程中从源码引入。ROOTS 应覆盖业务源码及业务头文件。TRUSTED 可选，只列出经过审查的底层实现目录。
-
-```cmake
-add_subdirectory(../limited_cpp limited_cpp-build)
-add_executable(app app/main.cpp)
-limited_cpp_enable(app ROOTS app include TRUSTED app/detail/runtime)
-```
-
-只检查启用插件的 C++ 编译目标。主源文件必须位于检查范围内。路径按真实目录边界解析，宏按展开位置检查。范围外的头文件默认交给普通 C++，因此构建配置和目录划分需要独立审核。插件更新会使受检目标重新编译。
-
-用 `std::exchange(slot, next)` 取出旧值时，可以返回旧值、传给其他函数或直接调用取出的回调。只想更新状态时，使用类型提供的具名操作或直接给标量赋值。
-
-下面的例子中，`take` 返回旧字符串，`reset` 丢弃旧值，只有后者会触发 LCPP019。
+This command should report **LCPP019** in `reset`, which discards the previous string. The same call in `take` is valid because the caller receives the previous value.
 
 ```sh
-clang++-19 -std=c++14 -Werror=conversion -Werror=dangling-gsl -Werror=unsequenced -Werror=return-stack-address -fsyntax-only -fplugin="$PWD/build/lcpp.so" \
+clang++-19 -std=c++14 -fsyntax-only -fplugin="$PWD/build/lcpp.so" \
   -Xclang -add-plugin -Xclang lcpp \
   -fplugin-arg-lcpp-sdk="$PWD/include" \
   -fplugin-arg-lcpp-roots="$PWD/tests" \
   tests/discarded_exchange.cpp
 ```
 
-## 验收与阅读
+The [diagnostic guide](docs/diagnostics.md) pairs each code with a repair. Current builds load the C++ plugin directly.
 
-- [语言契约与边界](docs/contracts.md) · [诊断手册](docs/diagnostics.md)
-- [指针、unique_ptr、算法](examples/demo.cpp) · [Lease、FF、稳定 Owner 与可复用槽位](examples/lease_ff.cpp)
-- [规则测试](tests/check.py) 先用普通 Clang 确认负例合法，再要求插件给出指定错误。单独验证加载失败、配置、头文件、宏和目标文件生成。
-- 在根目录执行 `./bench/lcpp.sh` 复跑 [lcpp::move 与 LTO 基准](bench/README.md)。性能数据只描述样例，静态契约无须依赖 LTO。
+### Run the full suite
+
+Place [Lease](https://github.com/OtakuNathan/lease) in `../lease` and [Flux Foundry](https://github.com/OtakuNathan/flux_foundry) in `../flux_foundry`. For the optional state machine example, check out [Jacquard](https://github.com/OtakuNathan/jacquard) with `PointerAccess` in **`../smgen`**.
+
+```sh
+./verify.sh
+./tests/verify_modes.sh
+```
+
+On Debian, `verify.sh` can download the matching Clang development package and extract missing headers under `build/sdk` without installing system packages. It builds the project and runs CTest. The [rule suite](tests/check.py) checks expected diagnostics and verifies plugin loading, scope configuration, macros, headers, and object generation. The second script runs optimized builds and ASan/UBSan builds of the examples.
+
+## Check your own target
+
+With the same compiler, add this repository as a source dependency. In this example the application's sources and headers live under `app/`.
+
+```cmake
+add_subdirectory(../limited_cpp limited_cpp-build)
+add_executable(app app/main.cpp)
+limited_cpp_enable(app ROOTS app AUDIT_UNKNOWN)
+```
+
+- Include all business source and header directories in `ROOTS`. The main source must be inside a checked root. The plugin resolves real paths and checks macros at their expansion sites.
+- Keep `TRUSTED` for reviewed infrastructure. Headers outside the roots use ordinary C++ rules. Review directory boundaries alongside the code.
+- `AUDIT_UNKNOWN` adds nonblocking remarks for unmodeled calls receiving tracked local borrows. It is optional.
+- The [CMake helper](cmake/LimitedCpp.cmake) enables the plugin and promotes `conversion`, `dangling-gsl`, `unsequenced`, and `return-stack-address` warnings to errors. Updating the plugin triggers recompilation.
+
+### Keep low-level operations explicit
+
+| SDK | Example | Key distinction |
+| --- | --- | --- |
+| [Move](include/limited_cpp/move.hpp) | [Owners and algorithms](examples/demo.cpp) | Consuming a handle ends use of the binding. |
+| [Swap](include/limited_cpp/swap.hpp) | [Checked exchange](examples/swap.cpp) | Both bindings survive the exchange. |
+| [Defer](include/limited_cpp/defer.hpp) | [Scope cleanup](examples/defer.cpp) | A deferred callback must be nonthrowing. Its captures must remain valid until cleanup. |
+| [Storage](include/limited_cpp/storage.hpp) | [Allocator domains](examples/storage/lifetime.cpp) | `destroy_at` ends an object lifetime. `deallocate` only returns clean storage. |
+| [Unsafe casts](include/limited_cpp/unsafe.hpp) | [Interop](examples/interop/inspect.cpp) | An authorized cast still runs inside checked code. Debug builds log the site and reject misalignment. |
+
+Grant `ALLOCATE`, `CONSTRUCT`, `DESTROY`, `DEALLOCATE`, and `UNSAFE_REINTERPRET` separately by directory. Before transferring release responsibility, query `lcpp::can_deallocate_from(dst, src)`. Compatibility is directional. v0.3 has no general relocation primitive. See [storage contracts](docs/contracts.md#storage-and-object-lifetime) and [checked reinterpretation](docs/contracts.md#checked-reinterpretation).
+
+## Compose with other C++ libraries
+
+The plugin works on its own. These companion libraries let a program describe access, execution, state transitions, and runtime boundaries separately.
+
+| Library | What it describes | Where to start |
+| --- | --- | --- |
+| [Lease](https://github.com/OtakuNathan/lease) | Read and write permissions over an object with a stable owner | [Owner, writer, reader, and reusable slot](examples/lease_ff.cpp) |
+| [Flux Foundry](https://github.com/OtakuNathan/flux_foundry) | A pipeline of operations, including asynchronous scheduling and aggregation | [Blueprint and request context](#keep-the-blueprint-stateless) |
+| [Jacquard](https://github.com/OtakuNathan/jacquard) | Events, guards, transitions, and state machine models | [Review workflow using PointerAccess](examples/jacquard_lease_ff.cpp) |
+| [Portal](https://github.com/OtakuNathan/portal) | Typed interfaces across runtimes | Keep runtime adapters at a reviewed boundary. Pass values or permissions into business code. |
+
+### Keep the blueprint stateless
+
+For a reusable Flux Foundry pipeline, prefer a `constexpr` blueprint with captureless nodes. Pass request-specific data explicitly. This synchronous example uses C++17 or later. For C++14, replace `static constexpr auto bp` with `static const auto bp`. Add the Flux Foundry checkout as a system include directory.
+
+```cpp
+#include <flow/flow.h>
+namespace ff = flux_foundry;
+
+struct Request { int amount; int total; };
+using Context = ff::request_context<Request>;
+
+static constexpr auto bp =
+    ff::make_blueprint<Context*, ff::flow_async_agg_err_t>()
+    | ff::transform([](Context* ctx) noexcept {
+          ctx->payload().total += ctx->payload().amount;
+          return ctx->payload().total;
+      })
+    | ff::end();
+
+int main() {
+    Context request(Request{2, 40});
+    auto run = ff::make_fast_runner_view(bp);
+    auto result = run(&request);
+    return !result || request.payload().total != 42;
+}
+```
+
+Each call can reuse the same blueprint with a fresh context. A context can also hold a move-only writer. Pass a narrower value or a read Lease to downstream stages that only observe results. The caller must keep the context and its dependencies alive. A stack address from this example cannot cross an asynchronous boundary.
+
+Jacquard's `Machine<D, jacquard::PointerAccess>` passes `const D*` to guards, `D*` to transition and illegal-event handlers, and `const P*` for payloads. Keep those pointers inside the synchronous callback. Serialize access to each ordinary machine. Its reentry check provides no thread synchronization.
+
+## What the checker can establish
+
+The plugin inspects the Clang AST and follows control flow within a function. It tracks consumption across branches, some alias relationships, storage lifetimes, and known escape paths. For example, it can reject a pointer borrowed from a vector before a structural change and used afterward.
+
+The owner remains responsible for stable storage, synchronization, and asynchronous lifetimes. Unknown callees, custom allocators, and indirect effects still need review. See [analysis boundaries](docs/contracts.md#analysis-boundaries) and the [developer guide for coding agents](.agents/skills/limited-cpp/SKILL.md).
+
+## Performance evidence
+
+In the [v0.3 measurements](bench/results/v0.3/summary.txt), a three-stage `unique_ptr` round trip took 1.146 times the reference baseline without LTO and 1.001 times with full LTO. The plugin checks source during compilation. Choices about value size, inlining, allocation, and the SDK's debug checks can still affect runtime cost.
+
+See the [benchmark methods and raw results](bench/README.md) and the separate [container storage experiment](bench/storage/README.md).
 
 ## License
 

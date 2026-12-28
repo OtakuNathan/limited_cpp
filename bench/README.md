@@ -1,61 +1,90 @@
-# Limited C++ 传值与容器微基准
+# Passing values and editing containers in Limited C++
 
-在项目根目录执行 `./bench/run.sh`。需要 Linux、Python 3、g++、clang++-19、taskset、objdump，以及相邻的 `../lease` 仓库。脚本把二进制文件、汇编和 CSV 写到新临时目录。可用环境变量 CPU 和 OUT 指定逻辑核与空输出目录。用 `python3 bench/report.py bench/results` 重新汇总随附数据。
+These microbenchmarks compare different ways to pass the same input through a short call chain. They also compare container operations on integers and unique owners. Ratios are **candidate time divided by baseline time**. A ratio below 1 favors the candidate.
 
-## 对照方法
+## Reproduce the runs
 
-两边都用 C++14 编译。计时框架包含常规 C++ 写法，如右值引用对照组、循环复用测试数据和 unique_ptr 赋值。它测量候选接口的代码生成效果，不测静态检查器或未来插件。DirectUI 原文件缺少项目内的 config.h，compat 只补 NOEXCEPT 宏，标准头由测试程序引入。
+Run the scripts from the repository root on Linux with Python 3, GCC, Clang 19, `taskset`, `objdump`, and a sibling `../lease` checkout. The LTO runs require linker support for the selected compiler.
 
-每组先自适应确定批大小，使基线约在 2 ms 以上。检查两边返回结果一致后，交替顺序测量 13 对样本。表中比值为每对 test_ns / base_ns 的中位数，低于 1 表示测试组更快。原始数据保留两边的耗时和迭代次数。批次计入初始化与析构。单线程、热数据、固定逻辑核，未锁频。四分位区间见 [汇总](results/summary.txt)，机器与版本见 [环境](results/environment.txt)。
+```sh
+./bench/run.sh
+./bench/run.sh --lto
+# After building the Clang plugin
+./bench/lcpp.sh build/lcpp.so
+```
 
-inline 表示函数体在同一编译单元可见，编译器自行决定是否内联。split 将三层函数分别编译，关闭 LTO。使用同样的输入和按值终点，基线前两层用具体类型的右值引用传下去，模拟完美转发的右值路径。指针对照只读同一对象，终点也按指针读取。
+Each script prints its output directory. Set `CPU` to choose an available logical CPU. For `run.sh`, set `OUT` to choose an empty directory for binaries, disassembly, and CSV files. Use a separate directory per run.
 
-## 本次结果
+Recompute summaries from the archived CSV files without compiling anything.
 
-| 用例 | 基线与测试组 | GCC 同单元 | Clang 同单元 | GCC 分单元 | Clang 分单元 |
-|---|---|---:|---:|---:|---:|
-| adapter | 直接读指针与 access(value(p)) | 1.000 | 1.000 | — | — |
-| bare_ro | 直接读指针与普通只读 Lease 按值传入 | 1.000 | 0.999 | — | — |
-| shared_ro | 直接读指针与带 shared 计数的只读 Lease 按值传入 | 2.389 | 2.348 | — | — |
-| packet16 | 右值引用转交与逐层按值，16 B | 1.001 | 0.999 | 1.020 | 0.905 |
-| packet256 | 右值引用转交与逐层按值，256 B | 1.756 | 1.000 | 0.717 | 0.691 |
-| pointer256 | 右值引用转交与全程只读指针，256 B | 0.967 | 1.005 | 0.497 | 0.509 |
-| unique_ptr | 右值引用转交与逐层按值，终点递增并返回所有权 | 1.000 | 1.000 | 1.266 | 1.135 |
-| grow_8192 | 从容量 8 追加 8192 个 64 位整数 | 2.007 | 0.927 | — | — |
-| reserved_8192 | 预留 8192 后追加相同整数 | 4.211 | 1.083 | — | — |
-| insert_erase | 1024 个整数中间插入一个，再删除后方第五个 | 0.996 | 0.995 | — | — |
-| owner_edits | 1024 个 unique_ptr 中取出一个，删除空位，向后五格插回 | 0.394 | 0.713 | — | — |
+```sh
+python3 bench/report.py bench/results
+python3 bench/report.py bench/results/lto
+python3 bench/report.py bench/results/v0.2
+python3 bench/report.py bench/results/v0.3
+```
 
-最后四行基线均为 libstdc++ 的 std::vector，测试组为当前目录的 dynamic_array。追加用例每次计完整建表和销毁。两种编辑用例按一对操作计时，包含分摊的建表、结果校验与销毁。owner_edits 在循环内复用资源。shared_ro 测量无争用的权限计数，与 std::shared_ptr 无关。
+## Checked value transfers in v0.3
 
-## 汇编核对
+The [checked stages](business/value.cpp) use `lcpp::move` and compile with the plugin. The driver, rvalue-reference baseline, and final receiver use ordinary C++14. The script builds three separate translation units with Clang 19, `-O3 -march=native -DNDEBUG`, and compares builds with and without full LTO.
 
-- 两个编译器生成的 plain_read 和 adapted_read 都是相同的掩码、加载、返回指令。shared_ro 的 GCC 循环保留了原子计数增减。
-- GCC 在同单元的 packets<3> 仍将 256 字节写到栈上并调用 first::value_large。分单元时 first::value_large 可尾跳到下一层。两种构建的基线速度不同，不能用比值直接比较跨构建的绝对速度。
-- 分单元时 GCC 的 first::value_owner 清空源指针，返回后检查中间对象是否仍需释放。单元内两条路径都精简到循环递增。
-- GCC 预留容量的 dynamic_array 路径仍有初始小块分配和 64 KiB 的 calloc，追加循环也有容量检查。仅凭这组实验不能将差距归因于单一原因。
+| Workload | No LTO | Full LTO |
+| --- | ---: | ---: |
+| 16-byte packet by value | 0.902 | 1.000 |
+| 256-byte packet by value | 0.683 | 1.005 |
+| 256-byte packet through a read-only pointer | 0.523 | 0.996 |
+| `unique_ptr` round trip by value | 1.146 | 1.001 |
 
-GCC 的同单元用例额外通过了 ASan 和 UBSan。结果只覆盖这里列出的输入、编译器、库版本与硬件，不能推断所有业务负载的性能。
+The `unique_ptr` chain took about 15% longer without LTO and reached parity with full LTO. For the 256-byte value without LTO, individual process ratios ranged from 0.677 to 1.387. The median hides a reversal in which implementation was faster. See the [v0.3 summary](results/v0.3/summary.txt) and the [storage wrapper experiment](storage/README.md) for the separate vector, deque, sort, and heap rows.
 
-## 跨编译单元的 LTO 对照
+The [v0.2 measurements](results/v0.2/summary.txt) on a Ryzen 5 7640HS used Clang 19.1.7 and the same three-stage design. Full-LTO ratios for 16-byte packets, 256-byte packets, and `unique_ptr` were 0.999, 0.999, and 1.000. Without LTO the `unique_ptr` ratio was 1.143 and the 256-byte value ranged from 0.507 to 1.400 across processes.
 
-运行 `CPU=4 ./bench/run.sh --lto`，按本机可用核调整 CPU。所有配置都分别编译入口和三个阶段，编译和链接使用相同的优化选项。每个可执行文件启动 5 次，每次仍然交替计时 13 对。报告先取每个进程内的中位数，再汇总 5 个进程的中位数与最小、最大比值。用 `python3 bench/report.py bench/results/lto` 复算[本次汇总](results/lto/summary.txt)。[环境与参数](results/lto/environment.txt)和[热循环机器码](results/lto/loops.txt)可供核对。
+## Native C++ baselines
 
-| 三层 unique_ptr 往返，每次循环的 ns | 右值引用转交 | 逐层按值 |
-|---|---:|---:|
-| Clang 19 关闭 LTO | 3.085 | 3.497 |
+`run.sh` measures generated code for candidate interfaces in ordinary C++14. Its harness uses rvalue references, reusable test data, and `unique_ptr` assignment. The [compatibility header](compat/config.h) supplies the missing DirectUI `NOEXCEPT` macro for [dynamic_array](../dynamic_array.h). The driver includes the standard headers.
+
+Each case calibrates a batch to take roughly 2 ms or more on the baseline, verifies equal results, and times 13 pairs in alternating order. The table reports the median of the paired ratios. CSV files preserve both timings and iteration counts. Measurements use one pinned thread and hot data, with CPU frequency free to vary. See the [paired quartiles](results/summary.txt) and [machine and compiler details](results/environment.txt).
+
+In the single translation unit (TU) build, the compiler sees all function bodies and decides whether to inline them. The split build compiles the three stages separately with LTO disabled. The baseline passes concrete rvalue references through the first two stages into a by-value receiver. The pointer variant reads the same object through a pointer at every stage, including the receiver.
+
+| Case | Baseline and candidate | GCC single TU | Clang single TU | GCC split | Clang split |
+| --- | --- | ---: | ---: | ---: | ---: |
+| adapter | Direct pointer read vs. `access(value(p))` | 1.000 | 1.000 | — | — |
+| bare_ro | Direct pointer read vs. bare read Lease by value | 1.000 | 0.999 | — | — |
+| shared_ro | Direct pointer read vs. counted read Lease by value | 2.389 | 2.348 | — | — |
+| packet16 | Rvalue references vs. passing 16 bytes by value | 1.001 | 0.999 | 1.020 | 0.905 |
+| packet256 | Rvalue references vs. passing 256 bytes by value | 1.756 | 1.000 | 0.717 | 0.691 |
+| pointer256 | Rvalue references vs. read-only pointer to 256 bytes | 0.967 | 1.005 | 0.497 | 0.509 |
+| unique_ptr | Rvalue references vs. values, increment and return the owner | 1.000 | 1.000 | 1.266 | 1.135 |
+| grow_8192 | Append 8,192 64-bit integers from capacity 8 | 2.007 | 0.927 | — | — |
+| reserved_8192 | Reserve 8,192 slots before appending | 4.211 | 1.083 | — | — |
+| insert_erase | Insert halfway through 1,024 integers and erase five positions later | 0.996 | 0.995 | — | — |
+| owner_edits | Extract one of 1,024 unique owners, erase its slot, reinsert five positions later | 0.394 | 0.713 | — | — |
+
+The last four rows compare libstdc++ `std::vector` with `dynamic_array`. Append timings include construction and destruction. Edit timings cover an operation pair and amortize setup, validation, and destruction. The owner test reuses resources within the loop. The `shared_ro` case measures uncontended Lease accounting, independent of `std::shared_ptr`.
+
+### What the assembly showed
+
+- Both compilers emitted the same mask, load, and return instructions for `plain_read` and `adapted_read`. GCC retained atomic increments and decrements in the counted Lease loop.
+- In the single-TU build, GCC wrote 256 bytes to the stack in `packets<3>` and called `first::value_large`. In the split build, that function could tail-call the next stage. Baseline times differ between builds, so the ratios alone cannot establish absolute speed across builds.
+- In the split build, GCC's `first::value_owner` cleared the source pointer and checked whether the intermediate owner needed cleanup on return. With all bodies visible, both paths reduced to an increment loop.
+- GCC retained a small initial allocation, a 64 KiB `calloc`, and a capacity check in the reserved `dynamic_array` path. This experiment cannot isolate a single cause of the gap.
+
+The GCC single-TU cases also passed ASan and UBSan. These observations apply to the recorded inputs, compilers, libraries, and hardware.
+
+## Cross-TU link-time optimization
+
+`run.sh --lto` compiles the driver and three stages separately. Each configuration uses matching optimization flags at compile and link time. The runner launches each executable five times, with 13 alternating pairs per process. The report takes the median within each process and then reports the median and range across processes. See the [summary](results/lto/summary.txt), [build settings](results/lto/environment.txt), and [hot loop instructions](results/lto/loops.txt).
+
+| Three-stage `unique_ptr` round trip, ns per iteration | Rvalue references | By value |
+| --- | ---: | ---: |
+| Clang 19 without LTO | 3.085 | 3.497 |
 | Clang 19 ThinLTO | 0.206 | 0.206 |
-| Clang 19 完整 LTO | 0.206 | 0.206 |
-| GCC 14 关闭 LTO | 3.085 | 3.907 |
+| Clang 19 full LTO | 0.206 | 0.206 |
+| GCC 14 without LTO | 3.085 | 3.907 |
 | GCC 14 LTO | 0.206 | 0.411 |
-| GCC 14 LTO 加 64 字节循环对齐 | 0.206 | 0.206 |
+| GCC 14 LTO with 64-byte loop alignment | 0.206 | 0.206 |
 
-GCC 和 Clang 的完整 LTO 都消除了热循环内的中间所有权转移、函数调用和析构检查。两种写法在各自编译器下的循环机器码逐字节一致。GCC 默认布局中按值循环从 0x1930 到 0x1944，跨越了 64 字节边界。加入对齐选项后差距消失，这组微基准对代码布局敏感。表中的耗时包括递增和循环控制，不能解读为单次移动构造耗时。
+Full LTO eliminated intermediate ownership transfers, calls, and destructor checks from the hot loop on both compilers. Each compiler emitted byte-identical loop bodies for the two paths. In GCC's default layout the by-value loop ran from `0x1930` to `0x1944`, crossing a 64-byte boundary. Aligning the loops removed the difference. The timings include the increment and loop control, so they cannot isolate the cost of a move constructor.
 
-256 字节对象在关闭 LTO 时，同一个二进制文件跨进程的相对排名也会反转，前一节单进程数据不足以判断哪种传法稳定更快。完整 LTO 下，Clang 的逐层按值与引用转交持平，GCC 的逐层按值耗时高约 9%。ThinLTO 下两种传法在 Clang 上也持平，但仍保留了对 last::large 的调用，绝对耗时高于完整 LTO。以上仅覆盖可供链接器一起优化的三层短函数。
-
-## v0.2 插件实测
-
-在根目录构建插件后执行 `CPU=4 ./bench/lcpp.sh build/lcpp.so`，按实际 CPU 调整。计时框架、右值引用基线与最终接收函数使用普通 C++，两层按值业务转交用 [真实 lcpp::move](business/value.cpp) 并加载插件。三个阶段分别编译，Clang 19.1.7，C++14，-O3 -march=native -DNDEBUG。每组 5 个进程，各 13 对。pointer256 是原指针对照。
-
-[原始数据与汇总](results/v0.2/summary.txt) 来自本机 Ryzen 5 7640HS。完整 LTO 下 16 B、256 B 和 unique_ptr 三项的配对中位耗时比为 0.999、0.999、1.000。关闭 LTO 后 unique_ptr 为 1.143，256 B 的进程间比值从 0.507 到 1.400。不要把某次运行的相对排名当作普遍的语言性能保证。
+For the 256-byte packet, separate processes running the same binary without LTO sometimes reversed the ranking. Full LTO put Clang's value and reference paths at parity, while GCC's value path took about 9% longer. Clang ThinLTO also gave similar times for the two paths but retained a call to `last::large` and took longer than full LTO. These results cover three short functions visible to the linker.
