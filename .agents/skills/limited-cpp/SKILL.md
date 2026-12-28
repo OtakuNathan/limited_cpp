@@ -44,7 +44,7 @@ description: >-
 | Missing allocator compatibility query | `LCPP018` | Use the original allocator or implement the directional query described below. |
 | Discarded `std::exchange(slot, next)`, including a cast to void | `LCPP019` | Use the previous value for extraction. For replacement alone use `assign`, `emplace`, a fresh binding, or ordinary scalar assignment. |
 | `goto`, `goto *target`, or `asm goto` | `LCPP020` | Use structured loops and early returns. Move shared cleanup into RAII or `lcpp::defer`. |
-| `void*` variable, parameter, field, capture or reassignment | `LCPP021` | Keep a `T*` or Lease. Bind raw storage only at an authorized allocation. Class deallocation functions retain their required first parameter. Transient conversions remain legal. |
+| `void*` variable, parameter, field, capture or reassignment | `LCPP021` | Keep a `T*` or Lease. Check through every pointer and array layer. Only a single `void*` may bind an authorized raw allocation. Class deallocation functions retain their required first parameter. Transient conversions remain legal. |
 | Mutable global, static data member or function-local static | `LCPP022` | Use top-level `const` or `constexpr`. A const owner may still have a mutable payload. Keep mutable state in the execution context and pass a Lease. TLS follows LCPP013. |
 | Virtual methods, virtual dispatch, virtual bases or polymorphic bases | `LCPP023` | Use templates, a typed callback or composition. |
 | `typeid` or `dynamic_cast` | `LCPP024` | Use type traits or an explicit tag with a checked alternative. |

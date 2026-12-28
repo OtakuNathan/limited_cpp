@@ -452,9 +452,17 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
   // Check stored bindings, leaving transient ABI conversions and placement new alone.
   static bool storesVoidPointer(QualType t) {
     t = t.getNonReferenceType().getCanonicalType();
-    while (auto *array = dyn_cast<ArrayType>(t))
-      t = array->getElementType();
-    return t->isVoidPointerType();
+    // Peel mixed layers such as void *(*slots)[4]. Stop at function types.
+    for (;;) {
+      if (auto *array = dyn_cast<ArrayType>(t))
+        t = array->getElementType();
+      else if (auto *ptr = dyn_cast<PointerType>(t))
+        t = ptr->getPointeeType();
+      else
+        return false;
+      if (t->isVoidType())
+        return true;
+    }
   }
 
   static bool deallocation(const FunctionDecl *f) {
@@ -484,7 +492,7 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
           return;
       }
     }
-    ck.report(loc, "LCPP021", "void * binding outside a direct allocation");
+    ck.report(loc, "LCPP021", "pointer binding resolves to void outside a direct allocation");
   }
 
   // Also cover global initializers and temporary owners without a CFG binding.
@@ -825,7 +833,7 @@ public:
     for (auto &c : e->captures()) {
       ref |= c.getCaptureKind() == LCK_ByRef;
       if (c.capturesVariable() && storesVoidPointer(c.getCapturedVar()->getType()))
-        ck.report(c.getLocation(), "LCPP021", "cannot capture a void * binding");
+        ck.report(c.getLocation(), "LCPP021", "cannot capture a pointer binding that resolves to void");
     }
     if (ref)
       ck.report(e->getBeginLoc(), "LCPP003", "capture by value, not by reference");
@@ -865,9 +873,9 @@ public:
     return true;
   }
   bool VisitBinaryOperator(BinaryOperator *op) {
-    if (op->isAssignmentOp() && op->getLHS()->getType()->isVoidPointerType() &&
+    if (op->isAssignmentOp() && storesVoidPointer(op->getLHS()->getType()) &&
         ck.business(op->getOperatorLoc()))
-      ck.report(op->getOperatorLoc(), "LCPP021", "cannot reassign a void * binding");
+      ck.report(op->getOperatorLoc(), "LCPP021", "cannot reassign a pointer binding that resolves to void");
     return true;
   }
   bool VisitUnaryOperator(UnaryOperator *u) {

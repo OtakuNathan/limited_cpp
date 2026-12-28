@@ -23,9 +23,11 @@ Use by-value business signatures, explicit value captures and named operations. 
 
 ## Typed pointer bindings
 
-LCPP021 checks the resolved type of variables, parameters, fields, array elements and lambda captures, including aliases, `auto` and cv-qualified forms of `void*`. Keep a `T*` when you know the element type. Use a Lease when the interface needs to express access permission.
+LCPP021 checks the resolved type of variables, parameters, fields, array elements and lambda captures, including aliases, `auto` and cv-qualified forms of `void*`. The checker follows pointer and array layers to the underlying type. It rejects `void**`, `const void***` and `void *(*slots)[4]`. It stops at function types, so `void (*callback)()` and pointers to that callback remain valid. Typed indirection such as `Data**` is allowed.
 
-An automatic local may bind the direct `void*` result of an allocation recognized by the lifetime checker, such as `std::malloc`, allocating `::operator new` or `lcpp::allocate` with a raw allocator. The call still requires ALLOCATE. Do not copy the binding into another `void*`, capture it or reassign it. A typed allocation must retain its pointer type.
+Keep a `T*` when you know the element type. Use a Lease when the interface needs to express access permission.
+
+An automatic local may bind the direct `void*` result of an allocation recognized by the lifetime checker, such as `std::malloc`, allocating `::operator new` or `lcpp::allocate` with a raw allocator. The call still requires ALLOCATE. This exception applies only to a single pointer layer. Taking the address of that local and storing it in `auto slot = &p;` creates a forbidden `void**` binding. Do not copy the binding into another `void*`, capture it or reassign it. A typed allocation must retain its pointer type.
 
 Class-specific deallocation functions may declare the first `void*` parameter required by C++. Type aliases alone and transient conversions for placement new or external calls remain legal. This rule checks bindings and direct assignments. It does not prove how long raw storage lives or track writes through external calls.
 

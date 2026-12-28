@@ -568,6 +568,16 @@ hints['021'] = 'Keep a typed pointer'
 raw_alloc = '#include <cstdlib>\nvoid f(){auto p=std::malloc(4);'
 cases += [
 ('void_local','021','void f(){void* p=nullptr;}'),
+('void_double','021','void f(void** p);'),
+('void_deep','021','struct D{const volatile void* const* volatile** p;};'),
+('void_nested_alias','021','using P=void*;using Slot=P*;void f(){Slot p=nullptr;}'),
+('void_mixed_array','021','struct D{void *(*slots[2])[4];};'),
+('void_auto_deep','021','void** source();void f(){auto p=source();}'),
+('void_capture_deep','021','void** source();void f(){[p=source()](){}();}'),
+('void_store_deep','021','void*** source();void f(){*source()=nullptr;}'),
+('life_void_address','021',raw_alloc+'auto slot=&p;}'),
+('typed_deep',None,'struct Data{};void f(Data*** p,Data *(*slots)[4]){p=nullptr;slots=nullptr;}'),
+('typed_callback',None,'using Callback=void(*)();void f(Callback* p){(*p)();}'),
 ('void_alias','021','using P=const volatile void*;struct D{P p;};'),
 ('void_auto','021','void f(int* p){auto q=static_cast<const void*>(p);}'),
 ('void_global','021','void* p;'),

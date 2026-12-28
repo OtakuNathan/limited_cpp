@@ -26,7 +26,7 @@ Read the failing operation and the evidence notes together. Establish what must 
 | `LCPP018` | Missing or invalid allocator compatibility query | Implement `bool can_deallocate_from(Source) const noexcept` on the destination. Keep the source allocator if compatibility is unknown. |
 | `LCPP019` | Discarded the previous value from `std::exchange` | Use the previous value. For replacement alone, initialize a new binding, use a named update, or assign a scalar directly. |
 | `LCPP020` | Direct, computed, or assembly `goto` in business code | Use a loop, `break`, `continue`, or an early return. Use RAII or `lcpp::defer` for cleanup. |
-| `LCPP021` | Stored, captured or reassigned a `void*` outside the allocation exception | Keep a typed pointer or Lease. Bind raw storage only at an authorized allocation. Class deallocation functions retain their required first parameter. |
+| `LCPP021` | Stored, captured or reassigned a `void*` outside the allocation exception | Keep a typed pointer or Lease. Check through every pointer and array layer. Only a single `void*` may bind an authorized raw allocation. Class deallocation functions retain their required first parameter. |
 | `LCPP022` | Mutable binding with static storage duration | Use top-level `const` or `constexpr`. Keep mutable state in a local Owner and pass a Lease. |
 | `LCPP023` | Virtual methods, virtual dispatch, virtual bases or polymorphic bases | Use templates, a typed callback or composition. |
 | `LCPP024` | `typeid` or `dynamic_cast` | Use type traits or an explicit tag with a checked alternative. |
