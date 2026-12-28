@@ -9,7 +9,7 @@ out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
 echo "Results in $out"
 cpu=${CPU:-$(python3 -c 'import os;print(min(os.sched_getaffinity(0)))')}
-flags=(-std=c++14 -O3 -march=native -DNDEBUG -Icompat -I.. -I../../lease/lease)
+flags=(-std=c++14 -O3 -march=native -DNDEBUG -I../../lease/lease)
 echo "CPU $cpu ${flags[*]}" > "$out/environment.txt"
 lscpu >> "$out/environment.txt"
 bins=()

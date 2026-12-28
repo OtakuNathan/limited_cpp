@@ -18,7 +18,7 @@ for mode in split lto; do
               -DSTAGE="$i" -c business/value.cpp -o "$out/value-$i.o"
         fi
     done
-    "${cc[@]}" -DSEPARATE -Icompat -I.. -I../../lease/lease main.cpp "$out"/*.o -o "$out/lcpp-$mode"
+    "${cc[@]}" -DSEPARATE -I../../lease/lease main.cpp "$out"/*.o -o "$out/lcpp-$mode"
     objdump -dC "$out/lcpp-$mode" > "$out/lcpp-$mode.asm"
 done
 for n in 1 2 3 4 5; do

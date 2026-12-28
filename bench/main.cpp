@@ -7,7 +7,7 @@
 #include <vector>
 #include <lease.hpp>
 #include "chain.hpp"
-#include "dynamic_array.h"
+#include "compat/dynamic_array.h"
 #undef preallocate
 #ifndef SEPARATE
 #include "chain.cpp"

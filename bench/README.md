@@ -41,7 +41,7 @@ The [v0.2 measurements](results/v0.2/summary.txt) on a Ryzen 5 7640HS used Clang
 
 ## Native C++ baselines
 
-`run.sh` measures generated code for candidate interfaces in ordinary C++14. Its harness uses rvalue references, reusable test data, and `unique_ptr` assignment. The [compatibility header](compat/config.h) supplies the missing DirectUI `NOEXCEPT` macro for [dynamic_array](../dynamic_array.h). The driver includes the standard headers.
+`run.sh` measures generated code for candidate interfaces in ordinary C++14. Its harness uses rvalue references, reusable test data, and `unique_ptr` assignment. The [compatibility header](compat/config.h) supplies the missing DirectUI `NOEXCEPT` macro for [dynamic_array](compat/dynamic_array.h). The driver includes the standard headers.
 
 Each case calibrates a batch to take roughly 2 ms or more on the baseline, verifies equal results, and times 13 pairs in alternating order. The table reports the median of the paired ratios. CSV files preserve both timings and iteration counts. Measurements use one pinned thread and hot data, with CPU frequency free to vary. See the [paired quartiles](results/summary.txt) and [machine and compiler details](results/environment.txt).
 
