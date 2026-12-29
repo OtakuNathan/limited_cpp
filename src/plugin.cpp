@@ -1046,9 +1046,11 @@ public:
     auto callee = e->getCallee()->getType();
     if (!f && callee->isSpecificBuiltinType(BuiltinType::BoundMember))
       callee = Expr::findBoundMemberType(e->getCallee());
-    if (callee->isPointerType())
+    // A dependent overload set has no bound type until instantiation.
+    // Keep visiting the call; the resolved specialization is checked separately.
+    if (!callee.isNull() && callee->isPointerType())
       callee = callee->getPointeeType();
-    auto *proto = callee->getAs<FunctionProtoType>();
+    auto *proto = callee.isNull() ? nullptr : callee->getAs<FunctionProtoType>();
     if ((f && f->isVariadic()) || (proto && proto->isVariadic()))
       ck.report(l, "LCPP029", "C-style variadic call loses argument types");
     if (standardExchange(e, f) && discardedExchange())

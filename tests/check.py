@@ -658,6 +658,12 @@ cases += [
 ('ellipsis_call','029','#include <cstdio>\nint f(int n){return std::printf("%d",n);}'),
 ('ellipsis_ctor','029',foreign+'void f(){Logger log(1,2);}'),
 ('ellipsis_method','029',foreign+'int f(Logger* l){auto m=&Logger::print;return (l->*m)(1,2);}'),
+('dependent_member_overload',None,
+ 'struct S{void f(int);void f(double);};template<class T> void g(S s,T x){s.f(x);}void run(){g(S{},1);}'),
+('dependent_member_template',None,
+ 'struct S{template<class T> void f(T);};template<class T> void g(S s,T x){s.f(x);}'),
+('dependent_member_ellipsis','029',foreign+
+ 'template<class T> int g(Logger* l,T x){return l->write(x,2);}int run(Logger* l){return g(l,1);}'),
 ('ellipsis_indirect','029',foreign+'int f(){auto p=log_line;return p(0,1);}'),
 ('union_decl','030','union Data{int i;float f;};'),
 ('union_anonymous','030','struct D{union{int i;float f;};};'),
@@ -717,7 +723,7 @@ with tempfile.TemporaryDirectory() as folder:
     (tmp/'trusted').mkdir()
     (tmp/'trusted/dispatch.hpp').write_text(
         'struct Foreign{virtual int read();};struct Child:Foreign{};union Raw{int n;float f;};'
-        'struct Logger{Logger(int,...);int print(int,...);};'
+        'struct Logger{Logger(int,...);int print(int,...);int write(int,...);int write(double);};'
         'int external(int n=0);int log_line(int,...);')
     (tmp/'trusted/operators.hpp').write_text(
         'struct X{int operator&() const; int operator&&(X) const;};'
