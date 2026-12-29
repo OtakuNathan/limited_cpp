@@ -18,6 +18,25 @@ description: >-
 3. Read the target's `limited_cpp_enable` call. Check its roots, grants and language standard before choosing an SDK operation. Keep defaults in overloads or explicit configuration values.
 4. On a diagnostic, read the accompanying source notes. Trace the original binding, the operation that changed it and the later use. Fix the earliest incorrect assumption and rebuild the checked target. See [diagnostic examples](../../../docs/diagnostics.md#repair-examples).
 
+### Choose how to bind an implementation
+
+**Keep dynamic dispatch at the boundaries that require it. Prefer static composition inside each boundary.**
+
+Require only the operations the consumer uses. An implementation can satisfy the contract without inheriting from an interface or knowing its name.
+
+- **Internal extension — concepts + static composition.** When the concrete type is known at compile time, compose it directly. For interchangeable implementations, express the contract with a C++20 concept or C++14 detection traits.
+- **Runtime assembly — contract checks + type erasure.** When the consumer must handle an open set of implementations through one type, check each concrete type before erasing it. Keep a typed class API. Bind the instance and its matching operation table together at construction. For a dynamically loaded module, validate the ABI before binding and keep its code loaded through the last callback and destruction.
+
+For example, select a parser plugin at runtime. If the plugin knows its token sink at compile time, instantiate `Scanner<Sink>` inside the plugin. Each token can then go directly to the sink without another runtime dispatch.
+
+Erase only what varies. An incomplete type with a known destruction policy may need just an out-of-line destructor. Signature checks cover the shape of a contract. Verify behavior, failure semantics and lifetime separately.
+
+### Restore type information at trusted boundaries
+
+**Use `TRUSTED` to implement type-safe abstractions. Every interface back into checked code must restore the type information the foreign ABI erased.**
+
+Prefer distinct native types when available. Keep unavoidable `void*` storage private to the adapter. Give each resource its own type so a `LibraryHandle` cannot be passed as a `MappingHandle`. Expose borrowed access through a typed view or Lease and ownership through a move-only RAII owner with the matching release operation. Apply the same rule to callback payloads and results.
+
 ### Quick repairs
 
 | Standard C++ Habit (Rejected) | Diagnostic | Limited C++ v0.3 Replacement |
@@ -46,7 +65,7 @@ description: >-
 | `goto`, `goto *target`, or `asm goto` | `LCPP020` | Use structured loops and early returns. Move shared cleanup into RAII or `lcpp::defer`. |
 | `void*` variable, parameter, field, capture or reassignment | `LCPP021` | Keep a `T*` or Lease. Check through every pointer and array layer. Only a single `void*` may bind an authorized raw allocation. Class deallocation functions retain their required first parameter. Transient conversions remain legal. |
 | Mutable global, static data member or function-local static | `LCPP022` | Use top-level `const` or `constexpr`. A const owner may still have a mutable payload. Keep mutable state in the execution context and pass a Lease. TLS follows LCPP013. |
-| Virtual methods, virtual dispatch, virtual bases or polymorphic bases | `LCPP023` | Use templates, a typed callback or composition. |
+| Virtual methods, virtual dispatch, virtual bases or polymorphic bases | `LCPP023` | Prefer static composition. For runtime selection, consider a typed callback or [contract-checked type erasure](#choose-how-to-bind-an-implementation). |
 | `typeid` or `dynamic_cast` | `LCPP024` | Use type traits or an explicit tag with a checked alternative. |
 | Explicit exception handling or propagation | `LCPP025` | Return a status or result value. Use RAII or `lcpp::defer` for cleanup. |
 | Global allocation or deallocation overload | `LCPP026` | Use a scoped allocator or a class-specific allocation function. |
