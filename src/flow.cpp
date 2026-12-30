@@ -771,14 +771,14 @@ struct Analysis {
     if (auto *ice = dyn_cast<ImplicitCastExpr>(s); ice && ice->getCastKind() == CK_ArrayToPointerDecay)
       if (directBaseLocal(ice->getSubExpr()))
         trackOrigins = true;
+    if (auto store = assignmentAt(s)) {
+      auto *lhs = store.lhs->IgnoreParenImpCasts();
+      hasWrites = true;
+      writes.insert(lhs);
+      if (store.kind == BO_Assign)
+        plainAssignLhs.insert(lhs);
+    }
     if (auto *op = dyn_cast<BinaryOperator>(s)) {
-      if (op->isAssignmentOp()) {
-        auto *lhs = op->getLHS()->IgnoreParenImpCasts();
-        hasWrites = true;
-        writes.insert(lhs);
-        if (op->getOpcode() == BO_Assign)
-          plainAssignLhs.insert(lhs);
-      }
       if (!op->isLogicalOp() && op->getOpcode() != BO_Comma &&
           !(ordered && (op->isAssignmentOp() || op->isShiftOp() || op->getOpcode() == BO_PtrMemD ||
                         op->getOpcode() == BO_PtrMemI)))
@@ -886,9 +886,8 @@ struct Analysis {
         target(u->getSubExpr(), Write, u->getOperatorLoc());
       else if (u->getOpcode() == UO_Deref)
         target(u, Read, u->getOperatorLoc());
-    } else if (auto *b = dyn_cast<BinaryOperator>(s)) {
-      if (b->isAssignmentOp())
-        target(b->getLHS(), Write, b->getOperatorLoc());
+    } else if (auto store = assignmentAt(s)) {
+      target(store.lhs, Write, store.loc);
     } else if (auto *sub = dyn_cast<ArraySubscriptExpr>(s)) {
       target(sub, Read, sub->getExprLoc());
     } else if (auto *m = dyn_cast<MemberExpr>(s)) {
@@ -1213,6 +1212,8 @@ struct Analysis {
           init && init->getConstructionKind() == CXXConstructionKind::Complete &&
           init->getConstructor()->isCopyOrMoveConstructor())
         value = init->getArg(0);
+      else if (auto store = assignmentAt(s); store && isa<CallExpr>(s))
+        value = store.rhs;
       else if (auto *call = dyn_cast<CXXMemberCallExpr>(s))
         value = insertedValue(call);
       if (!value)
@@ -1673,6 +1674,21 @@ struct Analysis {
         if (cast && cast->getCastKind() == CK_LValueToRValue && cast->getType()->isPointerType() &&
             isa<UnaryOperator, ArraySubscriptExpr>(strip(cast->getSubExpr()))) {
           checkAlias(cast->getExprLoc(), nullptr, exprOrigins(cast, state.origins), state);
+        }
+      }
+      // The target may have been evaluated before an argument consumed it.
+      // Recheck at the write itself, including writes through a known alias.
+      if (diagnose && !state.consumed.empty()) {
+        if (auto store = assignmentAt(s)) {
+          for (auto origin : addressOrigins(store.lhs, state.origins)) {
+            auto it = state.consumed.find(origin.root);
+            if (it == state.consumed.end())
+              continue;
+            if (check.report(strip(store.lhs)->getExprLoc(), "LCPP103",
+                             "cannot write to " + std::string(it->second.maybe ? "possibly " : "") +
+                                 "consumed binding '" + origin.root->getNameAsString() + "'"))
+              check.note(it->second.origin, "binding consumed here");
+          }
         }
       }
       if (diagnose) {

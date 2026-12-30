@@ -49,7 +49,8 @@ bool Check::report(SourceLocation loc, llvm::StringRef code, std::string message
           .Case("LCPP003", "Capture an independent value or transfer a live Owner into the closure.")
           .Case("LCPP004",
                 "Provide a genuine nonthrowing move or copy a copyable value before transfer.")
-          .Case("LCPP005", "Initialize a new binding or use a named state change.")
+          .Case("LCPP005", "Keep permitted assignments in separate statements. Read the target "
+                           "afterward, or initialize a new binding.")
           .Case("LCPP006", "Pass a value to keep it. Call lcpp::move directly only to give it up.")
           .Case("LCPP007", "Perform fallible preparation before transfer. Keep cleanup nonthrowing.")
           .Case("LCPP008",
@@ -259,6 +260,16 @@ bool viaLeaseAccess(const Expr *e) {
 bool assignment(const FunctionDecl *f) {
   return f && f->isOverloadedOperator() && f->getOverloadedOperator() == OO_Equal;
 }
+// A dependent defaulted special member cannot be classified as trivial yet.
+// Exempt only its signature here. Calls still require a concrete POD assignment.
+bool assignmentSignature(const FunctionDecl *f) {
+  auto *m = dyn_cast_or_null<CXXMethodDecl>(f);
+  return m && assignment(m) &&
+         (m->isDeletedAsWritten() ||
+          (m->isDefaulted() && m->isDependentContext() &&
+           (m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator())) ||
+          podAssignment(m));
+}
 bool special(const ParmVarDecl *p) {
   auto *f = dyn_cast<FunctionDecl>(p->getDeclContext());
   if (!f || !f->getNumParams() || f->getParamDecl(0) != p)
@@ -266,7 +277,7 @@ bool special(const ParmVarDecl *p) {
   auto *c = dyn_cast<CXXConstructorDecl>(f);
   auto *m = dyn_cast<CXXMethodDecl>(f);
   return (c && c->isCopyOrMoveConstructor()) ||
-         (m && m->isDeletedAsWritten() &&
+         (m && assignmentSignature(m) &&
           (m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator()));
 }
 
@@ -310,11 +321,17 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
   llvm::SmallVector<const Stmt *, 32> path;
   llvm::SmallPtrSet<const Stmt *, 8> unevaluated;
 
-  bool discardedExchange() const {
+  bool inUnevaluatedContext() const {
     for (auto *s : path)
       if (isa<UnaryExprOrTypeTraitExpr, CXXNoexceptExpr, RequiresExpr>(s) ||
           unevaluated.contains(s))
-        return false;
+        return true;
+    return false;
+  }
+
+  bool discardedExchange() const {
+    if (inUnevaluatedContext())
+      return false;
     // Only transparent wrappers, the selected conditional arm and the right
     // operand of a built-in comma propagate the outer use of the old value.
     for (size_t i = path.size(); i > 1; --i) {
@@ -340,28 +357,49 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
           return true;
         continue;
       }
-      if (auto *branch = dyn_cast<IfStmt>(parent))
-        return child == branch->getThen() || child == branch->getElse() || child == branch->getInit();
-      if (auto *loop = dyn_cast<ForStmt>(parent))
-        return child == loop->getInit() || child == loop->getInc() || child == loop->getBody();
-      if (auto *loop = dyn_cast<CXXForRangeStmt>(parent))
-        return child == loop->getInit() || child == loop->getBody();
-      if (auto *loop = dyn_cast<WhileStmt>(parent))
-        return child == loop->getBody();
-      if (auto *loop = dyn_cast<DoStmt>(parent))
-        return child == loop->getBody();
-      if (auto *sw = dyn_cast<SwitchStmt>(parent))
-        return child == sw->getInit() || child == sw->getBody();
-      if (auto *label = dyn_cast<SwitchCase>(parent))
-        return child == label->getSubStmt();
-      if (auto *block = dyn_cast<CompoundStmt>(parent)) {
-        if (i > 2 && isa<StmtExpr>(path[i - 3]) && block->body_back() == child)
-          continue;
-        return true;
-      }
-      return isa<LabelStmt, AttributedStmt>(parent);
+      if (auto *block = dyn_cast<CompoundStmt>(parent);
+          block && i > 2 && isa<StmtExpr>(path[i - 3]) && block->body_back() == child)
+        continue;
+      return statementPosition(parent, child);
     }
     return false;
+  }
+
+  static bool statementPosition(const Stmt *parent, const Stmt *child) {
+    if (auto *branch = dyn_cast<IfStmt>(parent))
+      return child == branch->getThen() || child == branch->getElse() || child == branch->getInit();
+    if (auto *loop = dyn_cast<ForStmt>(parent))
+      return child == loop->getInit() || child == loop->getInc() || child == loop->getBody();
+    if (auto *loop = dyn_cast<CXXForRangeStmt>(parent))
+      return child == loop->getInit() || child == loop->getBody();
+    if (auto *loop = dyn_cast<WhileStmt>(parent))
+      return child == loop->getBody();
+    if (auto *loop = dyn_cast<DoStmt>(parent))
+      return child == loop->getBody();
+    if (auto *sw = dyn_cast<SwitchStmt>(parent))
+      return child == sw->getInit() || child == sw->getBody();
+    if (auto *label = dyn_cast<SwitchCase>(parent))
+      return child == label->getSubStmt();
+    return isa<CompoundStmt, LabelStmt, AttributedStmt>(parent);
+  }
+
+  void checkAssignmentResult(SourceLocation loc) {
+    if (inUnevaluatedContext())
+      return;
+    for (size_t i = path.size(); i > 1; --i) {
+      auto *child = path[i - 1];
+      auto *parent = path[i - 2];
+      if (isa<ExprWithCleanups, ParenExpr>(parent))
+        continue;
+      // The final expression in a GNU statement expression supplies its result.
+      if (auto *block = dyn_cast<CompoundStmt>(parent);
+          block && i > 2 && isa<StmtExpr>(path[i - 3]) && block->body_back() == child)
+        break;
+      if (statementPosition(parent, child))
+        return;
+      break;
+    }
+    ck.report(loc, "LCPP005", "assignment must stand alone. Its result cannot be used");
   }
   void type(SourceLocation l, QualType t, bool exempt = false) {
     if (t.isNull() || !ck.business(l))
@@ -652,11 +690,11 @@ class Visitor : public RecursiveASTVisitor<Visitor> {
       if (f->isVariadic())
         ck.report(f->getEllipsisLoc(), "LCPP029", "C-style variadic function declaration");
     }
-    bool deleted = f->isDeletedAsWritten();
-    if (assignment(f) && !deleted)
+    bool allowedAssignment = assignmentSignature(f);
+    if (assignment(f) && !allowedAssignment)
       ck.report(f->getLocation(), "LCPP005",
                 "object assignment is forbidden; delete operator= or use a named operation");
-    type(f->getLocation(), f->getReturnType(), assignment(f) && deleted);
+    type(f->getLocation(), f->getReturnType(), allowedAssignment);
     for (auto *p : f->parameters()) {
       if (p->hasDefaultArg() && !p->hasInheritedDefaultArg())
         ck.report(p->getLocation(), "LCPP028", "default function argument hides an input");
@@ -873,9 +911,22 @@ public:
     return true;
   }
   bool VisitBinaryOperator(BinaryOperator *op) {
-    if (op->isAssignmentOp() && storesVoidPointer(op->getLHS()->getType()) &&
-        ck.business(op->getOperatorLoc()))
-      ck.report(op->getOperatorLoc(), "LCPP021", "cannot reassign a pointer binding that resolves to void");
+    auto loc = op->getOperatorLoc();
+    auto type = op->getLHS()->getType();
+    if (!op->isAssignmentOp() || !ck.business(loc))
+      return true;
+    checkAssignmentResult(loc);
+    if (!type->isPointerType())
+      return true;
+    if (storesVoidPointer(type)) {
+      ck.report(loc, "LCPP021", "cannot reassign a pointer binding that resolves to void");
+    } else if (op->getOpcode() == BO_Assign &&
+               ck.seen.emplace(loc.getRawEncoding(), "LCPP-PTR").second) {
+      auto &d = ck.ctx.getDiagnostics();
+      d.Report(loc, d.getCustomDiagID(DiagnosticsEngine::Remark,
+                                      "[LCPP-PTR] pointer assignment copies only the address. "
+                                      "Check the target lifetime and who owns the previous resource."));
+    }
     return true;
   }
   bool VisitUnaryOperator(UnaryOperator *u) {
@@ -1110,7 +1161,10 @@ public:
       ck.report(l, "LCPP008", "only the SDK swap primitive is supported");
     if (addressOfCall(f) && e->getNumArgs() == 1 && viaLeaseAccess(e->getArg(0)))
       ck.report(l, "LCPP108", "cannot extract raw address from a lease");
-    if (assignment(f))
+    if (auto store = assignmentAt(e); store && podAssignment(f)) {
+      checkAssignmentResult(store.loc);
+      checkSlice(e->getType(), store.rhs);
+    } else if (assignment(f))
       ck.report(l, "LCPP005",
                 "object assignment forbidden; construct a new binding or use a named operation");
     if (forbidden(e->getType()))

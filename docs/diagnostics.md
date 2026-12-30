@@ -9,7 +9,7 @@ Read the failing operation and the evidence notes together. Establish what must 
 | LCPP002 | Shared ownership or direct synchronization | Keep one Owner, distribute permissions and use FF for scheduling. |
 | LCPP003 | Lambda captured by reference | Capture independent data by value. Transfer ownership only if the caller gives it up. |
 | LCPP004 | A move can throw, selects copy or accepts cv rvalues | Inspect the selected overload. Prepare resources separately and implement a genuine nonthrowing move, or copy explicitly by passing a copyable value. |
-| LCPP005 | Object assignment | Initialize a fresh binding, invoke a named mutation or reuse a slot. |
+| LCPP005 | Assignment used as an expression, or an ineligible object assignment | Separate the update from the read. For objects outside the pure-data POD exception, initialize a fresh binding or use a named mutation. |
 | LCPP006 | Cast, forwarding or an indirect transfer | Keep the original by copying, or explicitly consume it with the SDK. |
 | LCPP007 | Throwing destruction or deferred callback, allocation or copy during move | Move preparation outside transfer. Verify real cleanup behavior before declaring noexcept. |
 | LCPP008 | Unsupported or untracked exchange | Use direct SDK swap on whole mutable replaceable locals of the same type. Keep immobile objects in place. |
@@ -48,6 +48,7 @@ Read the failing operation and the evidence notes together. Establish what must 
 | LCPP107 | A local dependency crosses a lifetime boundary | Transfer an independent value or an owning object. Keep synchronous borrows local. |
 | LCPP108 | A Lease exposed protected storage or a temporary write guard | Read an independent field or pass the Lease itself. |
 | LCPP109 | A storage borrow crossed a possible invalidation | Follow the acquisition and change notes. Check existence, then borrow again. |
+| `LCPP-PTR` | Informational remark on built-in pointer reassignment with `=` | Verify the target lifetime and the previous owner's cleanup path. This remark does not fail the build. |
 | LCPP-AUDIT | Optional external-call review | Verify retention and lifetime in the external contract. |
 
 ## Clang warnings

@@ -21,7 +21,27 @@ At each call, identify the value being passed, the storage it depends on, and th
 
 Use by-value business signatures, explicit value captures and named operations. Built-in assignments to live scalar and pointer bindings are legal. Class assignment, raw reference interfaces, forwarding, shared ownership and direct synchronization are restricted. Copy and move constructors may use the first source reference. Deleted assignment signatures are allowed. A cv-qualified rvalue constructor must be deleted if declared. The plugin never injects declarations or changes overload resolution.
 
+### Assignment is a standalone update
+
+LCPP005 requires an evaluated assignment to stand alone. This includes scalar and pointer assignment, compound assignment and explicit calls to `operator=`. Write the update first and read the target afterward. A standalone update in a loop header is fine. Unevaluated contract queries such as `noexcept(a = b)` remain available.
+
+```cpp
+a = b;                    // Copy the value and keep b live.
+use(a);                   // Read the updated value.
+a = lcpp::move(b);        // Consume b, even for pure data.
+// a = lcpp::move(a);     // LCPP103. The target must still be live at the write.
+// use(a = c);            // LCPP005
+// auto p = &(a = c);     // LCPP005
+// a = c = d;             // LCPP005
+```
+
+For a defaulted assignment in a class template, the checker defers the eligibility decision until the specialization is known. For example, a `Box` struct template with a single `T` field can support assignment for `Box<int>` while rejecting it for `Box<int*>`.
+
+LCPP005 also accepts implicit or explicitly defaulted trivial copy and move assignment of pure-data POD structs, including the required reference signatures. Every base and non-static field must recursively be a POD struct, arithmetic type, enum or array of eligible elements. A single pointer, function pointer or member pointer anywhere in that storage disqualifies the entire struct. Classes declared with `class`, unions and custom assignment operators remain excluded. The check cannot distinguish an integer handle from ordinary numeric data. Consumed-binding and slicing checks still apply.
+
 ## Typed pointer bindings
+
+Built-in pointer reassignment with `=` emits an informational `LCPP-PTR` remark at the assignment site. Check that the new target stays alive and that overwriting the address preserves a way to release any resource you own. Copying an address does not transfer ownership. Pointer initialization, pointer arithmetic and writes to non-pointer payloads remain quiet. The remark is independent of AUDIT_UNKNOWN and remains nonblocking under `-Werror`. Existing lifetime and escape errors still apply.
 
 LCPP021 checks the resolved type of variables, parameters, fields, array elements and lambda captures, including aliases, `auto` and cv-qualified forms of `void*`. The checker follows pointer and array layers to the underlying type. It rejects `void**`, `const void***` and `void *(*slots)[4]`. It stops at function types, so `void (*callback)()` and pointers to that callback remain valid. Typed indirection such as `Data**` is allowed.
 

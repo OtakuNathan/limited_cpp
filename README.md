@@ -39,7 +39,7 @@ int main() {
 | `lcpp::swap(a, b)` | Exchange two live values and their dependencies. Swapping pointers or Leases exchanges the handles. |
 | `return std::exchange(slot, next)` | Extract the previous value. Use a named mutation when you only need to update the slot. |
 
-Checked business interfaces pass values. Use explicit indirection when you need it. Keep `std::unique_ptr` for unique ownership, use named mutations for updates, and return locals naturally for copy elision. Ordinary scalar and pointer assignments remain available.
+Checked business interfaces pass values. Use explicit indirection when you need it. Keep `std::unique_ptr` for unique ownership, use named mutations for updates, and return locals naturally for copy elision. Write assignments as standalone updates and read the target in a separate statement. Ordinary scalar and pointer assignments remain available. Pure-data POD structs also support trivial assignment when all fields and bases recursively contain only arithmetic or enum data, including arrays.
 
 The checker enforces these [business contracts](docs/contracts.md).
 

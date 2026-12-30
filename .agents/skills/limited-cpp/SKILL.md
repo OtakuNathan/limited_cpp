@@ -46,7 +46,8 @@ Prefer distinct native types when available. Keep unavoidable `void*` storage pr
 | `std::mutex` / `cv` / `atomic` / `thread` / `pthread_*` | `LCPP002` | `flux_foundry` executors/flows + `jacquard/atomic_machine.hpp` + `lease::access::shared` |
 | `[&]` / `[&x]` lambda capture | `LCPP003` | `[x]`, `[x = lcpp::move(x)]`, or sync-only `[p = &x]` |
 | Throwing move / copy fallback / non-deleted `T(const T&&)` | `LCPP004` | Genuine `T(T&&) noexcept` (no alloc/copy inside); delete `T(const T&&) = delete` if declared |
-| `a = b` on class types / custom `operator=` | `LCPP005` | Fresh binding, named mutation (`rw.assign(v)`), `lcpp::swap`, or `ff::inplace_t<T>` |
+| Assignment result used in a condition, argument, chain or address expression | `LCPP005` | Write `a = b;` separately and read `a` on the next line. Keep the target live through the write. `a = lcpp::move(a);` consumes the target and fails LCPP103. |
+| Object assignment outside pure-data POD structs / custom `operator=` | `LCPP005` | Fresh binding, named mutation (`rw.assign(v)`), `lcpp::swap`, or `ff::inplace_t<T>` |
 | `std::move(x)` / `std::forward` / ref cast | `LCPP006` | Direct `lcpp::move(x)` (3-arg `std::move(first, last, out)` is allowed) |
 | Throwing dtor or `defer` callback; alloc/copy in move ctor | `LCPP007` | `~T() noexcept`, `noexcept` defer lambda; prepare resources before transfer |
 | `std::swap(a, b)` / partial swap | `LCPP008` | `lcpp::swap(a, b)` on complete mutable locals of the same replaceable type |
@@ -75,7 +76,9 @@ Prefer distinct native types when available. Keep unavoidable `void*` storage pr
 | Raw union definition or unchecked member access | `LCPP030` | Use a tagged representation such as `std::variant` or a typed storage slot. |
 | Explicit `const_cast` | `LCPP031` | Preserve qualifiers. Obtain mutable access from the Owner. |
 
-The first source parameter of a copy or move constructor and deleted assignment signatures may use references. Built-in assignment to live scalar and typed pointer bindings remains available. Use by-value range loops. Ordinary inheritance, typed parameter packs, `std::function` and `std::any` remain available. Check external error behavior separately. LCPP025 does not prove that a library call cannot throw.
+The first source parameter of a copy or move constructor and deleted assignment signatures may use references. Built-in assignment to live scalar and typed pointer bindings remains available. Pure-data POD structs may use trivial defaulted copy or move assignment. Check bases, nested structs and array elements recursively for each concrete template specialization. Only arithmetic and enum leaves qualify. Any pointer or member pointer excludes the whole struct. Use by-value range loops. Ordinary inheritance, typed parameter packs, `std::function` and `std::any` remain available. Check external error behavior separately. LCPP025 does not prove that a library call cannot throw.
+
+Treat `LCPP-PTR` on pointer reassignment as an informational review prompt. Check the new target's lifetime and the cleanup path for the previous resource. A pointer copy alone transfers no ownership. Keep valid assignments such as linked-list updates. The remark does not count as a warning under `-Werror`.
 
 For instrumentation, follow the [checked metrics example](../../../examples/metrics/process.cpp). Expose a `void`, `noexcept` observation hook. Keep aggregation and counter reads in the [trusted runner](../../../examples/metrics/trusted/main.cpp). Test that enabling and disabling counting produces identical business results. A top-level `const` owner does not synchronize writes to the payload.
 

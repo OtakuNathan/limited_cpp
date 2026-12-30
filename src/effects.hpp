@@ -1,8 +1,77 @@
 #pragma once
 #include "check.hpp"
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/StringSwitch.h>
 
 namespace limited {
+// POD alone permits raw addresses. Inspect the element type once per array
+// and visit shared sub-records once, even for deeply nested aggregates.
+inline bool dataFields(QualType type, ASTContext &ctx,
+                       llvm::SmallPtrSetImpl<const CXXRecordDecl *> &seen) {
+  type = ctx.getBaseElementType(type);
+  if (type->isArithmeticType() || type->isEnumeralType())
+    return true;
+  auto *decl = type->getAsCXXRecordDecl();
+  auto *r = decl ? decl->getDefinition() : nullptr;
+  if (!r || !r->isStruct() || !type.isPODType(ctx))
+    return false;
+  if (!seen.insert(r).second)
+    return true;
+  for (const auto &base : r->bases())
+    if (!dataFields(base.getType(), ctx, seen))
+      return false;
+  for (auto *field : r->fields())
+    if (!dataFields(field->getType(), ctx, seen))
+      return false;
+  return true;
+}
+
+// Only compiler-generated memberwise assignment qualifies. A POD may still
+// overload operator= for other argument types.
+inline const CXXMethodDecl *trivialAssignment(const FunctionDecl *f) {
+  auto *m = dyn_cast_or_null<CXXMethodDecl>(f);
+  if (!m || m->getOverloadedOperator() != OO_Equal || !m->isDefaulted() || !m->isTrivial() ||
+      !(m->isCopyAssignmentOperator() || m->isMoveAssignmentOperator()))
+    return nullptr;
+  return m;
+}
+
+inline bool podAssignment(const FunctionDecl *f) {
+  auto *m = trivialAssignment(f);
+  if (!m)
+    return false;
+  auto *r = m->getParent();
+  llvm::SmallPtrSet<const CXXRecordDecl *, 8> seen;
+  return r->isCompleteDefinition() && !r->isDependentType() &&
+         dataFields(QualType(r->getTypeForDecl(), 0), m->getASTContext(), seen);
+}
+
+struct Assignment {
+  const Expr *lhs, *rhs;
+  BinaryOperatorKind kind;
+  SourceLocation loc;
+  explicit operator bool() const { return lhs != nullptr; }
+};
+
+// Clang represents even a trivial struct assignment as a call. Preserve
+// built-in write, lifetime and sequencing checks for both call spellings.
+inline Assignment assignmentAt(const Stmt *s) {
+  if (auto *b = dyn_cast<BinaryOperator>(s); b && b->isAssignmentOp())
+    return {b->getLHS(), b->getRHS(), b->getOpcode(), b->getOperatorLoc()};
+  if (auto *c = dyn_cast<CallExpr>(s); c && trivialAssignment(c->getDirectCallee())) {
+    if (auto *op = dyn_cast<CXXOperatorCallExpr>(c); op && op->getNumArgs() == 2)
+      return {op->getArg(0), op->getArg(1), BO_Assign, op->getOperatorLoc()};
+    if (auto *mc = dyn_cast<CXXMemberCallExpr>(c); mc && mc->getNumArgs() == 1) {
+      // For p->operator=(x), track a write through p, never to p itself.
+      const auto *lhs = mc->getImplicitObjectArgument();
+      if (lhs->getType()->isPointerType())
+        lhs = mc->getCallee()->IgnoreParenImpCasts();
+      return {lhs, mc->getArg(0), BO_Assign, mc->getExprLoc()};
+    }
+  }
+  return {};
+}
+
 inline bool isLeaseTemplate(QualType t, llvm::StringRef expected) {
   if (t.isNull())
     return false;

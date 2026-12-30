@@ -64,7 +64,57 @@ cases = [
 ('fallback','004','struct A {A(const A&) noexcept;};void f(A x){auto y=lcpp::move(x);}'),
 ('new','007','struct A {int*p; A(A&&) noexcept:p(new int){} };'),
 ('dtor','007','struct A {~A() noexcept(false){} };'),
-('assign','005','struct A{int x;}; void f(A x,A y){x=y;}'),
+('assign',None,'struct A{int x;}; void f(A x,A y){x=y; x=A{3}; x.operator=(y);}'),
+('assign_default',None,'struct A{int x; A& operator=(const A&)=default;}; void f(A x,A y){x=y;}'),
+('assign_data',None,'enum class E{one};struct P{int x;};struct A{P p[3][2]; E e; double d;};void f(A x,A y){x=y;}'),
+('assign_ptr_variable',None,'void f(int* x,int* y){x=y;}'),
+('assign_template',None,'template<class T>struct A{T x;};void f(A<int> x,A<int> y){x=y;}'),
+('assign_template_default',None,'template<class T>struct A{T x;A& operator=(const A&)=default;};void f(A<int> a,A<int> b){a=b;}'),
+('assign_template_move',None,'template<class T>struct A{T x;A& operator=(A&&)=default;};void f(A<int> a){a=A<int>{1};}'),
+('assign_template_default_ptr','005','template<class T>struct A{T x;A& operator=(const A&)=default;};void f(A<int*> a,A<int*> b){a=b;}'),
+('assign_template_custom','005','template<class T>struct A{T x;A& operator=(const A& b){x=b.x;return *this;}};'),
+('assign_statement',None,'void f(int a,int b){if(b)(a=b);else a+=1;for(a=0;a<b;a+=1)b-=1;}'),
+('assign_switch',None,'void f(int a){switch(a){case 0:a=1;break;default:a=2;}}'),
+('assign_contract',None,'struct A{int x;}; bool f(A a,A b){return noexcept(a=b);}'),
+('assign_chain','005','void f(int a,int b,int c){a=b=c;}'),
+('assign_compound','005','int f(int a,int b){return a+=b;}'),
+('assign_condition','005','void f(int a,int b){if((a=b)){} }'),
+('assign_pointer_result','005','int* f(int* a,int* b){return a=b;}'),
+('assign_scalar_arg','005','void use(int);void f(int a,int b){use(a=b);}'),
+('assign_scalar_address','005','void f(int a,int b){auto p=&(a=b);}'),
+('assign_pod_address','005','struct A{int n;};A* f(A a,A b){return &(a=b);}'),
+('assign_pod_field','005','struct A{int n;};int* f(A a,A b){return &(a=b).n;}'),
+('assign_pod_named','005','struct A{int n;};A* f(A a,A b){return &a.operator=(b);}'),
+('assign_arrow_result','005','struct A{int n;};int f(A* p,A b){return p->operator=(b).n;}'),
+('assign_pod_chain','005','struct A{int n;};void f(A a,A b,A c){a=b=c;}'),
+('assign_nested','005','int f(int a,int b){return (a=b, a);}'),
+('assign_gnu_result','005','int f(int a,int b){return ({a=b;});}'),
+('assign_self_scalar','103','void f(int a){a=lcpp::move(a);}'),
+('assign_self_pointer','103','void f(int* a){a=lcpp::move(a);}'),
+('assign_self_pod','103','struct A{int n;};void f(A a){a=lcpp::move(a);}'),
+('assign_self_named','103','struct A{int n;};void f(A a){a.operator=(lcpp::move(a));}'),
+('assign_self_alias','103','struct A{int n;};void f(A a){auto p=&a;*p=lcpp::move(a);}'),
+('assign_move_other',None,'struct A{int n;};int f(A a,A b){a=lcpp::move(b);return a.n;}'),
+('assign_move_other_read','101','struct A{int n;};int f(A a,A b){a=lcpp::move(b);return b.n;}'),
+('assign_nonpod','005','struct A{int x=0;}; void f(A x,A y){x=y;}'),
+('assign_class','005','class A{public:int x;}; void f(A x,A y){x=y;}'),
+('assign_custom','005','struct A{int x; void operator=(int n){x=n;}};void f(A a){a=3;}'),
+('assign_ptr','005','struct A{int*p;};void f(A a,A b){a=b;}'),
+('assign_ptr_named','005','struct A{int*p;};void f(A a,A b){a.operator=(b);}'),
+('assign_ptr_nested','005','using P=const int*;struct B{P p[2];};struct A{B b[2][3];};void f(A a,A b){a=b;}'),
+('assign_ptr_base','005','struct B{int*p;};struct A:B{};void f(A a,A b){a=b;}'),
+('assign_member_ptr','005','struct B{int n;};struct A{int B::*p;};void f(A a,A b){a=b;}'),
+('assign_fn_ptr','005','struct A{void(*p)();};void f(A a,A b){a=b;}'),
+('assign_template_ptr','005','template<class T>struct A{T x;};void f(A<int*> a,A<int*> b){a=b;}'),
+('assign_generic',None,'template<class T>void set(T a,T b){a=b;}struct A{int n;};void f(A a,A b){set(a,b);}'),
+('assign_generic_ptr','005','template<class T>void set(T a,T b){a=b;}struct A{int*p;};void f(A a,A b){set(a,b);}'),
+('assign_move_ptr','005','struct A{int*p;};void f(A a){a=A{};}'),
+('assign_arrow',None,'struct A{int n;};void f(A*p,A b){p->operator=(b);}'),
+('assign_order','105','struct A{int n;}; void use(A,A);void f(A a,A b){use(a=b,a);}'),
+('assign_arrow_order','105','struct A{int n;}; void use(A,A);void f(A*p,A b){use(p->operator=(b),*p);}'),
+('assign_pod_after_move','103','struct A{int x;};void f(A a,A b){lcpp::move(a);a=b;}'),
+('assign_pod_slice','011','struct A{int x;};struct B:A{int y;};void f(A a,B b){a=b;}'),
+('assign_pod_slice_pointer','011','struct A{int x;};struct B:A{int y;};void f(A a,B b){A*p=&b;a=*p;}'),
 ('stdmove','006','#include <utility>\nint f(int x){return std::move(x);}'),
 ('forward','006','#include <utility>\nint f(int x){return std::forward<int>(x);}'),
 ('builtin',None,'void f(int x,int*p){x=2;p=&x;}'),
@@ -824,6 +874,26 @@ with tempfile.TemporaryDirectory() as folder:
                 sys.exit('gate failure '+str(args)+result.stderr)
         elif result.returncode or not obj.is_file():
             sys.exit('gate rejected valid source '+result.stderr)
+        return result.stderr
+
+    (lib/'pointers.hpp').write_text('inline void internal(int* p,int* q){p=q;}\n'
+        '#define REBIND(p,q) ((p)=(q))\n')
+    for std in (14,20):
+        for source, count in [
+            ('void f(int* p,int* q){p=q; p=nullptr;}', 2),
+            ('struct Node{Node* next;};void f(Node* n,Node* q){n->next=q;}', 1),
+            ('void f(int** out,int* q){*out=q;}', 1),
+            ('void f(int* p){auto q=p; ++q; q+=1; *p=1;}', 0),
+            ('struct D{int n;};void f(D x,D y){x=y;}', 0),
+            ('template<class T>void set(T p,T q){p=q;}void f(int* i,double* d){set(i,i);set(d,d);}', 1),
+            ('void f(int* p,int* q){internal(p,q);REBIND(p,q);}', 1),
+        ]:
+            file.write_text('#include "library/pointers.hpp"\n'+source)
+            stderr = gate([load,sdk,roots,trusted,f'-std=c++{std}'], None)
+            if stderr.count('remark: [LCPP-PTR]') != count or 'warning:' in stderr:
+                sys.exit('pointer remark mismatch '+source+'\n'+stderr)
+        file.write_text('void f(int** out){int n=1; *out=&n;}')
+        gate([load,sdk,roots,f'-std=c++{std}'], '[LCPP107]')
 
     file.write_text('#include "library/trusted.hpp"\nint main(){int n=0;read(n);}')
     gate([], 'unable to find plugin')
